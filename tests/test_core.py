@@ -1,0 +1,72 @@
+import sys
+from pathlib import Path
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+import numpy as np
+import pytest
+from filter import Filter
+from convLayer import ConvLayer
+from maxPoolLayer import MaxPoolLayer
+from layerStack import LayerStack
+
+
+def test_filter():
+    f = Filter(3, 2, 4, np.random.default_rng(0))
+    assert f.weights.shape == (3,2,4)
+    f.grad_weights.fill(1)
+    old = f.weights.copy()
+    f.step(.1)
+    np.testing.assert_allclose(f.weights, old-.1, atol=1e-7)
+
+
+def test_conv_forward_and_gradient_check():
+    rng = np.random.default_rng(4)
+    layer = ConvLayer(2, [{'count': 1, 'kernel': 2, 'stride': 1}], 'linear', rng)
+    x = rng.normal(size=(2,4,4)).astype(np.float32)
+    out = layer.forward(x)
+    assert out.shape == (1,3,3)
+    upstream = rng.normal(size=out.shape).astype(np.float32)
+    layer.zero_grad()
+    dx = layer.backward(upstream)
+    analytic = layer.filters[0].grad_weights.copy()
+    eps = 1e-3
+    # Finite-difference check for each kernel weight
+    for idx in np.ndindex(analytic.shape):
+        w = layer.filters[0].weights
+        original = w[idx]
+        w[idx] = original+eps
+        plus = np.sum(layer.forward(x)*upstream)
+        w[idx] = original-eps
+        minus = np.sum(layer.forward(x)*upstream)
+        w[idx] = original
+        numerical = (plus-minus)/(2*eps)
+        assert np.isclose(analytic[idx], numerical, atol=3e-3, rtol=3e-3)
+    assert dx.shape == x.shape
+
+
+def test_pool_backward():
+    x = np.array([[[1,2,3,4],[5,6,7,8],[9,10,11,12],[13,14,15,16]]], dtype=np.float32)
+    pool = MaxPoolLayer(2,2)
+    np.testing.assert_array_equal(pool.forward(x), [[[6,8],[14,16]]])
+    dx = pool.backward(np.ones((1,2,2),dtype=np.float32))
+    assert np.sum(dx) == 4
+    assert dx[0,1,1] == dx[0,1,3] == dx[0,3,1] == dx[0,3,3] == 1
+
+
+def test_mixed_filter_group_rejected():
+    with pytest.raises(NotImplementedError):
+        ConvLayer(3,[{'count':2,'kernel':2}, {'count':4,'kernel':3}])
+
+
+def test_grid_size_is_explicit_and_validated():
+    arch=[{'filter_groups':[{'count':25,'kernel':3,'stride':1}], 'activation':'linear', 'pool':None}]
+    with pytest.raises(ValueError, match='grid_size'):
+        LayerStack((3,8,8),arch,grid_size=8)
+    net=LayerStack((3,8,8),arch,grid_size=6)
+    assert net.output_shape==(25,6,6)
+
+
+def test_nonzero_padding_rejected():
+    arch=[{'filter_groups':[{'count':1,'kernel':3}], 'padding':'same'}]
+    with pytest.raises(NotImplementedError):
+        LayerStack((3,8,8),arch)

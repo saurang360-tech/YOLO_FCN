@@ -1,0 +1,26 @@
+# Python
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.venv/
+venv/
+
+# Editors and OS
+.vscode/
+.idea/
+.DS_Store
+
+# Training datasets
+VOCdevkit/
+datasets/
+data/
+
+# Model weights and training outputs
+checkpoints/
+runs/
+*.pth
+*.pt
+*.npz
+
+# Environment variables
+.env
