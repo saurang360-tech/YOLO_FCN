@@ -94,3 +94,33 @@ class VOCDataset:
                 continue
             is_truncated = int(obj.findtext('truncated', '0')) != 0
             box = obj.find('bndbox')
+            if box is None:
+                raise ValueError(f'Missing bounding box for {image_id}')
+            # XML corner coordinates. Treat them as pixel-coordinate boundaries;
+            # don't round the scaled result, so annotations stay precise.
+            xmin = float(box.findtext('xmin')) * new_w / original_w
+            ymin = float(box.findtext('ymin')) * new_h / original_h
+            xmax = float(box.findtext('xmax')) * new_w / original_w
+            ymax = float(box.findtext('ymax')) * new_h / original_h
+            xmin, xmax = np.clip([xmin, xmax], 0, new_w)
+            ymin, ymax = np.clip([ymin, ymax], 0, new_h)
+            if xmax <= xmin or ymax <= ymin:
+                raise ValueError(f'Invalid box for {image_id}: {(xmin, ymin, xmax, ymax)}')
+            boxes.append([xmin, ymin, xmax, ymax])
+            labels.append(CLASS_TO_ID[class_name])
+            difficult.append(is_difficult)
+            truncated.append(is_truncated)
+
+        return {
+            'image': image,
+            'boxes': np.asarray(boxes, dtype=np.float32).reshape(-1, 4),
+            'labels': np.asarray(labels, dtype=np.int64),
+            'difficult': np.asarray(difficult, dtype=np.bool_),
+            'truncated': np.asarray(truncated, dtype=np.bool_),
+            'image_id': image_id,
+            'original_size': (original_h, original_w),
+            'size': (new_h, new_w),
+        }
+
+    def class_name(self, class_id):
+        return VOC_CLASSES[int(class_id)]
