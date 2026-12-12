@@ -58,6 +58,11 @@ def test_device_training_and_checkpoint_parity(backend, monkeypatch, tmp_path):
     for expected, actual in zip(filter_objects(cpu), filter_objects(accelerated), strict=True):
         np.testing.assert_allclose(to_numpy(actual.grad_weights), expected.grad_weights, atol=1e-5)
         np.testing.assert_allclose(to_numpy(actual.grad_bias), expected.grad_bias, atol=1e-5)
+    accelerated.zero_grad()
+    assert accelerated.backward(upstream, input_gradient=False) is None
+    for expected, actual in zip(filter_objects(cpu), filter_objects(accelerated), strict=True):
+        np.testing.assert_allclose(to_numpy(actual.grad_weights), expected.grad_weights, atol=1e-5)
+        np.testing.assert_allclose(to_numpy(actual.grad_bias), expected.grad_bias, atol=1e-5)
     for model in (cpu, accelerated):
         model.step(0.001)
 
@@ -65,3 +70,7 @@ def test_device_training_and_checkpoint_parity(backend, monkeypatch, tmp_path):
     restored = make_network(config, seed)
     load_checkpoint(checkpoint, restored)
     np.testing.assert_allclose(restored.forward(image), cpu.forward(image), rtol=1e-5, atol=1e-6)
+    np.testing.assert_allclose(to_numpy(accelerated.forward(image, cache=False)),
+                               cpu.forward(image), rtol=1e-5, atol=1e-6)
+    with pytest.raises(RuntimeError, match="Call forward before backward"):
+        accelerated.backward(upstream)

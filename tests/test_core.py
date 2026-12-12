@@ -4,6 +4,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import numpy as np
 import pytest
+import activation
 from filter import Filter
 from convLayer import ConvLayer
 from maxPoolLayer import MaxPoolLayer
@@ -42,6 +43,17 @@ def test_conv_forward_and_gradient_check():
         numerical = (plus-minus)/(2*eps)
         assert np.isclose(analytic[idx], numerical, atol=3e-3, rtol=3e-3)
     assert dx.shape == x.shape
+
+
+def test_convolution_can_switch_to_registered_activation():
+    activation.register("test_double", lambda z, xp: 2 * z,
+                        lambda z, grad, xp: 2 * grad)
+    layer = ConvLayer(1, [{"count": 1, "kernel": 1}], "linear")
+    layer.filters[0].weights.fill(1)
+    image = np.ones((1, 2, 2), dtype=np.float32)
+    layer.activation_name = "test_double"
+    np.testing.assert_array_equal(layer.forward(image), 2 * image)
+    np.testing.assert_array_equal(layer.backward(image), 2 * image)
 
 
 def test_pool_backward():

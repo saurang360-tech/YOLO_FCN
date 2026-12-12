@@ -215,7 +215,7 @@ def train_epoch(model, ds, loss_fn, *, epoch, seed, limit, fixed_subset,
         if not np.isfinite(metrics["total"]) or not np.isfinite(grad).all():
             raise FloatingPointError(f"Nonfinite loss/gradient: {sample['image_id']}")
         model.zero_grad()
-        model.backward(grad)
+        model.backward(grad, input_gradient=False)
         model.step(learning_rate)
         for k in METRICS:
             sums[k] = sums.get(k, 0.) + float(metrics.get(k, 0.))
@@ -250,7 +250,7 @@ def validate_epoch(model, ds, loss_fn, *, epoch, limit, log_every):
     started = time.monotonic()
     for seen, index in enumerate(indices, 1):
         sample = ds[int(index)]
-        metrics, _ = loss_fn(to_numpy(model.forward(sample["image"])), sample)
+        metrics, _ = loss_fn(to_numpy(model.forward(sample["image"], cache=False)), sample)
         for k in METRICS:
             totals[k] = totals.get(k,0.) + float(metrics.get(k,0.))
         if log_every and (seen % log_every == 0 or seen == len(indices)):
@@ -281,7 +281,7 @@ def parse_args(argv=None):
     parser.add_argument("--log-every", type=int, default=1, help="Progress frequency in images; 0 disables")
     parser.add_argument("--checkpoint-every", type=int, default=25, help="Save every N images; 0 disables")
     parser.add_argument("--checkpoint-seconds", type=float, default=300., help="Checkpoint at least every N seconds between images; 0 disables")
-    parser.add_argument("--cache-images", type=int, default=128, help="LRU sample cache size; 0 disables")
+    parser.add_argument("--cache-images", type=int, default=16, help="LRU sample cache size per split; 0 disables")
     parser.add_argument("--fixed-subset", action="store_true", help="Use identical training images each epoch when train-limit > 0")
     parser.add_argument("--dry-run", action="store_true", help="Validate architecture without loading dataset")
     return parser.parse_args(argv)

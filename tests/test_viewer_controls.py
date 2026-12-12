@@ -1,7 +1,7 @@
 import numpy as np
 import pytest
 from matplotlib.backends.backend_agg import FigureCanvasAgg
-from matplotlib.backend_bases import KeyEvent
+from matplotlib.backend_bases import KeyEvent, MouseEvent
 from matplotlib.figure import Figure
 
 from dataset_visuliser import VOCDatasetBrowser
@@ -31,8 +31,11 @@ class SampleDataset:
 class SampleModel:
     input_shape = (3, 4, 4)
 
-    def forward(self, image):
-        return np.zeros((25, 1, 1), dtype=np.float32)
+    def forward(self, image, *, cache=True):
+        assert not cache
+        raw = np.zeros((25, 1, 1), dtype=np.float32)
+        raw[1:5] = .5
+        return raw
 
 
 @pytest.mark.parametrize("viewer_class", [VOCDatasetBrowser, PredictionBrowser])
@@ -74,3 +77,29 @@ def test_navigation_and_index_use_the_same_position(viewer_class, monkeypatch):
         assert dataset.reads == [0, 2, 1]
     finally:
         viewer.index_box.stop_typing()
+
+
+def test_prediction_controls_reuse_current_image(monkeypatch):
+    def make_figure(**kwargs):
+        figure = Figure(**kwargs)
+        FigureCanvasAgg(figure)
+        return figure
+
+    monkeypatch.setattr("matplotlib.pyplot.figure", make_figure)
+    dataset = SampleDataset()
+    viewer = PredictionBrowser(SampleModel(), dataset)
+    assert len(viewer.pred_ax.patches) == 0
+    viewer.threshold_slider.set_val(.01)
+    assert len(viewer.pred_ax.patches) == 1
+    x, y = viewer.pred_ax.transData.transform((2, 2))
+    canvas = viewer.fig.canvas
+    canvas.callbacks.process("button_press_event", MouseEvent("button_press_event", canvas, x, y, button=1))
+    assert "Class probability" in viewer.details.get_text()
+    viewer.iou_slider.set_val(.3)
+    viewer.check.set_active(1)
+    assert len(viewer.pred_ax.patches) == 0
+    viewer.reset_filters(None)
+    assert viewer.check.get_status() == [True, True, True]
+    assert viewer.iou_slider.val == .5
+    assert viewer.threshold_slider.val == .25
+    assert dataset.reads == [0]

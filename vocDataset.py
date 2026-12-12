@@ -77,10 +77,11 @@ class VOCDataset:
                 img = img.resize((new_w, new_h), Image.Resampling.BILINEAR)
             else:
                 new_w, new_h = img.size
-            rgb = np.asarray(img, dtype=np.uint8).copy()
-
-        if self.normalize:
-            rgb = rgb.astype(np.float32) / 255.0
+            if self.normalize:
+                rgb = np.asarray(img, dtype=np.float32)
+                rgb /= 255.0
+            else:
+                rgb = np.array(img, dtype=np.uint8)
         image = np.transpose(rgb, (2, 0, 1))  # (3,H,W), RGB order
 
         root = ET.parse(annotation_path).getroot()
@@ -102,8 +103,8 @@ class VOCDataset:
             ymin = float(box.findtext('ymin')) * new_h / original_h
             xmax = float(box.findtext('xmax')) * new_w / original_w
             ymax = float(box.findtext('ymax')) * new_h / original_h
-            xmin, xmax = np.clip([xmin, xmax], 0, new_w)
-            ymin, ymax = np.clip([ymin, ymax], 0, new_h)
+            xmin, xmax = min(max(xmin, 0), new_w), min(max(xmax, 0), new_w)
+            ymin, ymax = min(max(ymin, 0), new_h), min(max(ymax, 0), new_h)
             if xmax <= xmin or ymax <= ymin:
                 raise ValueError(f'Invalid box for {image_id}: {(xmin, ymin, xmax, ymax)}')
             boxes.append([xmin, ymin, xmax, ymax])

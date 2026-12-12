@@ -22,7 +22,7 @@ class MaxPoolLayer:
             raise ValueError('Pooling kernel larger than input')
         return c, (h - self.kh) // self.sh + 1, (w - self.kw) // self.sw + 1
 
-    def forward(self, x):
+    def forward(self, x, *, cache=True):
         xp = self.xp
         x = xp.asarray(x, dtype=np.float32)
         if x.ndim != 3:
@@ -33,6 +33,9 @@ class MaxPoolLayer:
         # Flatten each window in row-major order so ties use the first maximum.
         winners = patches.argmax(axis=-1, keepdims=True)
         out = xp.take_along_axis(patches, winners, axis=-1)[..., 0]
+        if not cache:
+            self.last_shape = self.argmax_positions = None
+            return out
         rows, cols = xp.divmod(winners[..., 0], self.kw)
         locations = xp.empty((c, oh, ow, 2), dtype=np.int32)
         locations[..., 0] = rows + xp.arange(oh)[:, None] * self.sh

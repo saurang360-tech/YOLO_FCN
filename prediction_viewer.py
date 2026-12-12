@@ -16,6 +16,7 @@ inside a Matplotlib window. Keyboard: left/right arrows and R for random.
 from __future__ import annotations
 
 import argparse
+from collections import Counter
 import random
 from pathlib import Path
 from tkinter import Tk, filedialog
@@ -179,49 +180,59 @@ class PredictionBrowser:
         if shuffle:
             random.shuffle(self.order)
         self.epoch = epoch
-        self.iou_threshold = iou_threshold
         self.max_detections = max_detections
         self.show_labels = True
         self.use_nms = True
-        self._sample = None
-        self._raw = None
+        self.show_boxes = True
+        self._candidate_threshold = None
+        self._candidates = []
+        self._selected = []
+        self._highlight = None
 
-        self.fig = plt.figure(figsize=(15, 8.4))
+        self.fig = plt.figure(figsize=(11, 6.4))
+        if self.fig.canvas.manager is not None:
+            self.fig.canvas.manager.set_window_title("YOLO prediction viewer")
         grid = self.fig.add_gridspec(
-            2, 3, left=.04, right=.98, bottom=.17, top=.86,
-            width_ratios=[2, 2, 1.16], height_ratios=[2, 1],
-            wspace=.18, hspace=.25)
-        self.truth_ax = self.fig.add_subplot(grid[:, 0])
-        self.pred_ax = self.fig.add_subplot(grid[:, 1])
-        self.details_ax = self.fig.add_subplot(grid[:, 2])
+            1, 3, left=.035, right=.97, bottom=.23, top=.86,
+            width_ratios=[2, 2, 1.2], wspace=.12)
+        self.truth_ax = self.fig.add_subplot(grid[0, 0])
+        self.pred_ax = self.fig.add_subplot(grid[0, 1], sharex=self.truth_ax, sharey=self.truth_ax)
+        self.details_ax = self.fig.add_subplot(grid[0, 2])
         self.details_ax.set_axis_off()
         self.truth_image = self.truth_ax.imshow(np.zeros((2, 2, 3), dtype=np.uint8))
         self.pred_image = self.pred_ax.imshow(np.zeros((2, 2, 3), dtype=np.uint8))
         self.header = self.fig.suptitle("", fontsize=14)
         self.details = self.details_ax.text(
             .02, .98, "", transform=self.details_ax.transAxes,
-            va="top", ha="left", family="monospace", fontsize=9)
-        self.status = self.fig.text(.05, .14, "", fontsize=9, color="dimgray")
+            va="top", ha="left", fontsize=10, linespacing=1.25)
+        self.status = self.fig.text(.04, .195, "", fontsize=9, color="dimgray")
 
-        prev = Button(self.fig.add_axes([.13, .045, .10, .052]), "Previous")
-        next_btn = Button(self.fig.add_axes([.24, .045, .10, .052]), "Next")
-        random_btn = Button(self.fig.add_axes([.35, .045, .10, .052]), "Random")
+        prev = Button(self.fig.add_axes([.04, .03, .09, .048]), "Previous")
+        next_btn = Button(self.fig.add_axes([.14, .03, .09, .048]), "Next")
+        random_btn = Button(self.fig.add_axes([.24, .03, .09, .048]), "Random")
         self.prev_button, self.next_button, self.random_button = prev, next_btn, random_btn
         prev.on_clicked(lambda _: self.move(-1))
         next_btn.on_clicked(lambda _: self.move(1))
         random_btn.on_clicked(lambda _: self.random_image())
-        self.index_box = TextBox(self.fig.add_axes([.52, .05, .07, .037]),
-                                 "Index", initial="1")
+        self.index_box = TextBox(self.fig.add_axes([.405, .03, .08, .048]),
+                                 "Index ", initial="1")
         self.index_box.on_submit(self.jump)
         self.threshold_slider = Slider(
-            self.fig.add_axes([.65, .052, .16, .029]),
-            "Conf.", valmin=0, valmax=1, valinit=threshold, valstep=.01)
+            self.fig.add_axes([.14, .127, .32, .025]),
+            "Confidence", valmin=0, valmax=1, valinit=threshold, valstep=.01, valfmt="%.2f")
         self.threshold_slider.on_changed(lambda _: self.redraw_predictions())
+        self.iou_slider = Slider(
+            self.fig.add_axes([.60, .127, .17, .025]),
+            "NMS overlap", valmin=0, valmax=1, valinit=iou_threshold, valfmt="%.2f")
+        self.iou_slider.on_changed(lambda _: self.redraw_predictions())
         self.check = CheckButtons(
-            self.fig.add_axes([.86, .025, .11, .10]),
-            ["NMS", "Labels"], [True, True])
+            self.fig.add_axes([.85, .034, .12, .125]),
+            ["NMS", "Boxes", "Labels"], [True, True, True])
         self.check.on_clicked(self.toggle)
+        self.reset_button = Button(self.fig.add_axes([.59, .03, .18, .048]), "Reset filters")
+        self.reset_button.on_clicked(self.reset_filters)
         self.fig.canvas.mpl_connect("key_press_event", self.keypress)
+        self.fig.canvas.mpl_connect("button_press_event", self.inspect_prediction)
         self.load_sample()
 
     def move(self, step):
@@ -261,11 +272,20 @@ class PredictionBrowser:
             self.use_nms = not self.use_nms
         elif label == "Labels":
             self.show_labels = not self.show_labels
+        elif label == "Boxes":
+            self.show_boxes = not self.show_boxes
         self.redraw_predictions()
 
+    def reset_filters(self, event):
+        self.threshold_slider.reset()
+        self.iou_slider.reset()
+        for index, checked in enumerate(self.check.get_status()):
+            if not checked:
+                self.check.set_active(index)
+
     @staticmethod
-    def draw_boxes(ax, entries, image_size, *, predicted, labels=True):
-        for i, entry in enumerate(entries):
+    def draw_boxes(ax, entries, *, predicted, labels=True):
+        for entry in reversed(entries):
             class_id = int(entry["class_id"])
             color = COLORS[class_id % len(COLORS)]
             x0, y0, x1, y1 = entry["box"]
@@ -276,15 +296,16 @@ class PredictionBrowser:
                 caption = class_name
                 if predicted:
                     caption += f' {entry["confidence"]:.0%}'
-                ax.text(x0, max(0, y0-3), caption, fontsize=8, color="white",
-                        va="bottom", bbox=dict(facecolor=color, alpha=.85, pad=1.7, edgecolor="none"))
+                ax.text(x0, y0, caption, fontsize=8, color="white", va="top", clip_on=True,
+                        bbox=dict(facecolor="#20242b", alpha=.85, pad=2, edgecolor="none"))
 
     def load_sample(self):
         self._sample = self.dataset[self.order[self.position]]
         image = self._sample["image"]
         if image.shape != self.model.input_shape:
             raise ValueError(f"Dataset image {image.shape} does not match network {self.model.input_shape}")
-        self._raw = to_numpy(self.model.forward(image))
+        self._raw = to_numpy(self.model.forward(image, cache=False))
+        self._candidate_threshold = None
         rgb = rgb_hwc(self._sample)
         h, w = rgb.shape[:2]
         for ax, artist, title in [
@@ -297,14 +318,8 @@ class PredictionBrowser:
             ax.set_ylim(h,0)
             ax.set_title(title, fontsize=12)
             ax.axis("off")
-        for patch in list(self.truth_ax.patches):
-            patch.remove()
-        for txt in list(self.truth_ax.texts):
-            txt.remove()
-        truth = []
-        for index, (box, cls) in enumerate(zip(self._sample["boxes"], self._sample["labels"])):
-            truth.append({"class_id":int(cls), "box":tuple(map(float,box)), "confidence":1.0})
-        self.draw_boxes(self.truth_ax,truth,(h,w),predicted=False,labels=self.show_labels)
+        self._truth = [{"class_id": int(cls), "box": tuple(map(float, box))}
+                       for box, cls in zip(self._sample["boxes"], self._sample["labels"])]
         self.header.set_text(
             f'{self.position+1}/{len(self.order)} · {self._sample["image_id"]} '
             f'· {self.dataset.split} · checkpoint epoch {self.epoch}')
@@ -317,44 +332,83 @@ class PredictionBrowser:
         self.redraw_predictions()
 
     def redraw_predictions(self):
-        if self._raw is None:
-            return
-        for patch in list(self.pred_ax.patches):
-            patch.remove()
-        for txt in list(self.pred_ax.texts):
-            txt.remove()
-        # Re-render truth labels when toggling them.
-        for txt in list(self.truth_ax.texts):
-            txt.remove()
-        if self.show_labels:
-            for box, cls in zip(self._sample["boxes"], self._sample["labels"]):
-                x0, y0, x1, y1 = map(float,box)
-                color=COLORS[int(cls)%len(COLORS)]
-                name=VOC_CLASSES[int(cls)] if cls < len(VOC_CLASSES) else str(cls)
-                self.truth_ax.text(x0,max(0,y0-3),name,fontsize=8,color="white",
-                                   va="bottom",bbox=dict(facecolor=color,alpha=.85,pad=1.7,edgecolor="none"))
-        h,w = self._sample["image"].shape[1:]
-        candidates=decode_predictions(self._raw,(h,w),
-                                      threshold=float(self.threshold_slider.val),
-                                      max_candidates=max(100,self.max_detections))
-        selected=nms(candidates,self.iou_threshold,self.max_detections) if self.use_nms else candidates[:self.max_detections]
-        self.draw_boxes(self.pred_ax,selected,(h,w),predicted=True,labels=self.show_labels)
-        class_ids=[int(c) for c in self._sample["labels"]]
-        truth_names=[VOC_CLASSES[c] for c in class_ids]
-        det_lines=[f'{VOC_CLASSES[d["class_id"]] if d["class_id"] < len(VOC_CLASSES) else d["class_id"]}: {d["confidence"]:.1%}'
-                   for d in selected[:10]]
-        self.details.set_text(
-            f"Image: {self._sample['image_id']}\n"
-            f"Tensor: {self._sample['image'].shape}\n"
-            f"Grid: {self._raw.shape[1]}×{self._raw.shape[2]}\n"
-            f"Epoch: {self.epoch}\n"
-            f"Truth: {len(truth_names)} boxes\n"
-            f"Predict: {len(selected)} boxes\n\n"
-            f"TRUE CLASSES:\n" + ("\n".join(truth_names[:9]) or "(none)") +
-            f"\n\nPREDICTED:\n" + ("\n".join(det_lines) or "(none above threshold)"))
+        threshold = float(self.threshold_slider.val)
+        if self._candidate_threshold != threshold:
+            self._candidates = decode_predictions(
+                self._raw, self._sample["image"].shape[1:],
+                threshold=threshold, max_candidates=max(100, self.max_detections),
+            )
+            self._candidate_threshold = threshold
+        self._selected = (
+            nms(self._candidates, self.iou_slider.val, self.max_detections)
+            if self.use_nms else self._candidates[:self.max_detections]
+        )
+        self._highlight = None
+        for ax, entries, predicted in (
+            (self.truth_ax, self._truth, False),
+            (self.pred_ax, self._selected, True),
+        ):
+            for artist in [*ax.patches, *ax.texts]:
+                artist.remove()
+            if self.show_boxes:
+                self.draw_boxes(ax, entries, predicted=predicted, labels=self.show_labels)
+        self.show_details()
         self.status.set_text(
-            f'← / → next image · R random · threshold {self.threshold_slider.val:.2f} '
-            f'· {len(candidates)} candidates · {len(selected)} displayed')
+            "Left / Right to browse   |   R for random   |   Click a prediction to inspect it"
+        )
+        self.fig.canvas.draw_idle()
+
+    def show_details(self, detection=None):
+        counts = Counter(VOC_CLASSES[item["class_id"]] for item in self._truth)
+        truth = [f"{name}: {count}" for name, count in counts.most_common(5)]
+        lines = [
+            f"Ground truth ({len(self._truth)})", *(truth or ["No annotations"]),
+            "", f"Predictions ({len(self._selected)})",
+        ]
+        if detection is None:
+            lines.extend(
+                f"{self.class_name(item)}  {item['confidence']:.1%}"
+                for item in self._selected[:5]
+            )
+            if self._selected:
+                lines.extend(["", "Click a box for its scores."])
+            else:
+                lines.append("None above the confidence cutoff")
+        else:
+            lines.extend([
+                self.class_name(detection),
+                f"Confidence  {detection['confidence']:.1%}",
+                f"Objectness  {detection['objectness']:.1%}",
+                f"Class probability  {detection['class_probability']:.1%}",
+                f"Grid cell  {detection['row'] + 1}, {detection['col'] + 1}",
+            ])
+        self.details.set_text("\n".join(lines))
+
+    @staticmethod
+    def class_name(detection):
+        class_id = detection["class_id"]
+        return VOC_CLASSES[class_id] if class_id < len(VOC_CLASSES) else str(class_id)
+
+    def inspect_prediction(self, event):
+        if event.button != 1 or event.inaxes is not self.pred_ax or not self.show_boxes:
+            return
+        toolbar = self.fig.canvas.toolbar
+        if toolbar is not None and toolbar.mode:
+            return
+        if self._highlight is not None:
+            self._highlight.remove()
+            self._highlight = None
+        for detection in self._selected:
+            x0, y0, x1, y1 = detection["box"]
+            if x0 <= event.xdata <= x1 and y0 <= event.ydata <= y1:
+                self._highlight = self.pred_ax.add_patch(Rectangle(
+                    (x0, y0), x1 - x0, y1 - y0, fill=False,
+                    edgecolor="white", linewidth=2, linestyle="--",
+                ))
+                self.show_details(detection)
+                break
+        else:
+            self.show_details()
         self.fig.canvas.draw_idle()
 
 

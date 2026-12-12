@@ -11,13 +11,43 @@ class Filter:
         # Initialize with the same seeded NumPy generator on either device.
         shape = (input_depth, kernel_height, kernel_width)
         weights = rng.standard_normal(shape) * np.sqrt(2.0 / np.prod(shape))
-        self.weights = xp.asarray(weights, dtype=np.float32)
-        self.bias = xp.zeros((), dtype=np.float32)[()]
-        self.zero_grad()
+        self._weights = xp.asarray(weights, dtype=np.float32)
+        self._bias = xp.zeros((), dtype=np.float32)
+        self._grad_bias = xp.zeros_like(self._bias)
+        self.grad_weights = xp.zeros_like(self.weights)
+
+    @property
+    def weights(self):
+        return self._weights
+
+    @weights.setter
+    def weights(self, values):
+        self._weights[...] = values
+
+    @property
+    def bias(self):
+        return self._bias[()]
+
+    @bias.setter
+    def bias(self, value):
+        self._bias[...] = value
+
+    @property
+    def grad_bias(self):
+        return self._grad_bias[()]
+
+    @grad_bias.setter
+    def grad_bias(self, value):
+        self._grad_bias[...] = value
+
+    def bind(self, weights, bias, grad_weights, grad_bias):
+        """Keep individual filter access for checkpointing and inspection."""
+        self._weights, self._bias = weights, bias.reshape(())
+        self.grad_weights, self._grad_bias = grad_weights, grad_bias.reshape(())
 
     def zero_grad(self):
-        self.grad_weights = self.xp.zeros_like(self.weights)
-        self.grad_bias = self.xp.zeros_like(self.bias)[()]
+        self.grad_weights.fill(0)
+        self._grad_bias.fill(0)
 
     def step(self, learning_rate):
         self.weights -= np.float32(learning_rate) * self.grad_weights

@@ -33,23 +33,26 @@ class LayerStack:
             raise ValueError(f'Configured grid_size={grid_size}, but architecture gives '
                              f'{shape[1:]} (valid convolution, no padding).')
 
-    def forward(self, x):
+    def forward(self, x, *, cache=True):
         x = self.xp.asarray(x, dtype=np.float32)
         if x.shape != self.input_shape:
             raise ValueError(f'Expected {self.input_shape}, got {x.shape}')
         for layer in self.layers:
-            x = layer.forward(x)
+            x = layer.forward(x, cache=cache)
         return x
 
     def runStack(self, inputImage):
         """Legacy-friendly name; KEEP feature maps unflattened for detection."""
         return self.forward(inputImage)
 
-    def backward(self, output_gradient):
+    def backward(self, output_gradient, *, input_gradient=True):
         gradient = self.xp.asarray(output_gradient, dtype=np.float32)
         if gradient.shape != self.output_shape:
             raise ValueError(f'Expected output gradient {self.output_shape}, got {gradient.shape}')
-        for layer in reversed(self.layers):
+        for index in range(len(self.layers) - 1, -1, -1):
+            layer = self.layers[index]
+            if index == 0 and not input_gradient:
+                return layer.backward(gradient, input_gradient=False)
             gradient = layer.backward(gradient)
         return gradient
 
