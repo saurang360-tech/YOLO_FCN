@@ -1,80 +1,229 @@
 # YOLO_FCN
 
-A NumPy object detector for Pascal VOC 2012 with optional NVIDIA CUDA
-acceleration through CuPy. It trains a configurable
-convolutional network with SGD and predicts one box per grid cell.
+A Pascal VOC 2012 object detector with a configurable convolutional network,
+single-image SGD training, and optional NVIDIA CUDA acceleration through CuPy.
+It predicts one box per grid cell.
 
-## Setup and training
+## Setup
 
-Install the dependencies, then point the trainer at a local `VOCdevkit` or
-`VOC2012` directory. The dataset should contain `JPEGImages`, `Annotations`,
-and `ImageSets/Main`.
+Run the commands in this README from the repository root. Create a Python
+environment and install the dependencies.
+
+```bash
+python -m venv .venv
+```
+
+Activate it with `source .venv/bin/activate` on Linux or
+`.\.venv\Scripts\Activate.ps1` in Windows PowerShell.
 
 ```bash
 python -m pip install -r requirements.txt
-python -m pytest -q
-python trainer.py --config model_config.json --dry-run
-python trainer.py --dataset VOCdevkit --epochs 1 --train-limit 4 --val-limit 2
+python -m pytest -q tests
 ```
 
-The trainer writes metrics, progress, and checkpoints under `runs/voc_cpu` by
-default. Use `--resume` to continue from a saved training position or
-`--init-weights` to start a new run using saved weights. When resuming a partial
-epoch, reuse the original `--train-limit` and `--fixed-subset` settings.
-The trainer caches up to 16 decoded images per split by default. Use
-`--cache-images 0` to disable caching when minimizing RAM use.
+The viewers need a graphical desktop. The annotation and prediction viewers
+use Tkinter for file dialogs. Run `python -m tkinter` to check that Tkinter is
+available in your Python environment.
+
+## Dataset and first run
+
+Use an extracted Pascal VOC 2012 detection dataset. Point `--dataset` at
+either `VOCdevkit` or its `VOC2012` subdirectory.
+
+```text
+VOCdevkit/
+  VOC2012/
+    Annotations/
+    JPEGImages/
+    ImageSets/
+      Main/
+        train.txt
+        val.txt
+        trainval.txt
+```
+
+Training uses `train.txt`. Validation uses `val.txt` unless you pass
+`--no-validation`. The viewers use the split you select.
+
+```bash
+python trainer.py --config model_config.json --dry-run
+python trainer.py --dataset VOCdevkit --epochs 1 --train-limit 4 --val-limit 2 --output runs/voc_smoke
+python trainer.py --dataset VOCdevkit --epochs 5 --output runs/voc_cpu
+```
+
+The dry run checks the architecture without opening the dataset. The smoke run
+trains on four images and validates on two. The last command trains on the
+full training split and validates on 50 images per epoch.
 
 ## NVIDIA CUDA on Fedora
 
-The default device is CPU. On a system with a working NVIDIA driver, run
-`nvidia-smi` and install the CuPy wheel for your driver and CUDA version in
-the same Python environment as the trainer. For CUDA 12, use the same setup as
+Run `nvidia-smi` to check the GPU and driver. Install the CuPy wheel that
+matches your CUDA setup in the same Python environment as the trainer.
+The commands below use the CUDA 12 wheel, as in
 [natural-images-cnn](https://github.com/saurang360-tech/natural-images-cnn#optional-nvidia-gpu-training).
 
 ```bash
 nvidia-smi
-python -m pip install 'cupy-cuda12x[ctk]'
+python -m pip install "cupy-cuda12x[ctk]"
 python trainer.py --device cuda --dry-run
-python trainer.py --device cuda --epochs 1 --train-limit 4 --val-limit 2 --output runs/voc_cuda
-python prediction_viewer.py --device cuda --checkpoint runs/voc_cuda/latest.npz
+python trainer.py --device cuda --dataset VOCdevkit --epochs 1 --train-limit 4 --val-limit 2 --output runs/voc_cuda
+python prediction_viewer.py --device cuda --dataset VOCdevkit --checkpoint runs/voc_cuda/latest.npz
 ```
 
-CUDA runs convolutions, activation functions, max pooling, backpropagation, and
-parameter updates on the GPU. Dataset loading, target assignment, and detection
-loss run on the CPU. The same `.npz` checkpoints work on either device.
-See the [CuPy installation guide](https://docs.cupy.dev/en/stable/install.html)
-for driver and wheel requirements.
+The CUDA dry run exercises forward and backward passes before opening the
+dataset. The GPU handles model layers, backpropagation, and parameter updates.
+Dataset loading, target assignment, detection loss, and prediction display
+run on the CPU. The same checkpoints work on both devices. See the
+[CuPy installation guide](https://docs.cupy.dev/en/stable/install.html) for
+compatible driver and wheel versions.
 
-## Visualization
+## Trainer options
+
+| Option | Default | Purpose |
+| --- | --- | --- |
+| `--dataset PATH` | `VOCdevkit` | Path to `VOCdevkit` or `VOC2012`. |
+| `--config PATH` | Built-in architecture | Use a JSON model configuration. See `model_config.json`. |
+| `--device {cpu,cuda}` | `cpu` | Select NumPy CPU execution or CuPy CUDA execution. |
+| `--epochs N` | `1` | Number of additional completed epochs to attempt. |
+| `--train-limit N` | `0` | Training images per epoch. Zero uses the full split. |
+| `--val-limit N` | `50` | Validation images per epoch. Zero uses the full split. |
+| `--fixed-subset` | Off | Reuse the same limited training subset each epoch while reshuffling its order. |
+| `--no-validation` | Off | Skip validation. Only the training split is required. |
+| `--learning-rate RATE` | `0.0001` | SGD step size. |
+| `--seed N` | `42` | Weight initialization and training order for a fresh model. |
+| `--output PATH` | `runs/voc_cpu` | Directory for checkpoints and CSV logs. |
+| `--resume PATH` | None | Continue from the epoch or image position in a checkpoint. |
+| `--init-weights PATH` | None | Start a fresh run using checkpoint weights. |
+| `--log-every N` | `1` | Log progress every N images and at the end of the split. Zero disables per-image progress and the live training CSV. |
+| `--checkpoint-every N` | `25` | Save every N training images. Zero disables this trigger. |
+| `--checkpoint-seconds SECONDS` | `300` | Save once the interval has elapsed, checked between training images. Zero disables this trigger. |
+| `--cache-images N` | `16` | Maximum decoded samples kept in memory per split. Zero disables caching. |
+| `--dry-run` | Off | Build and validate the model without opening the dataset or writing run files. |
+
+Use `--cache-images 0` to minimize RAM use. Increase `--log-every` to reduce
+console and CSV writes. Periodic checkpoints are saved when either enabled
+trigger is reached. The trainer also saves at epoch boundaries.
+
+### Run files
+
+| File | Contents |
+| --- | --- |
+| `config.json` | The architecture used by the run. |
+| `latest.npz` | Most recent saved model and training position. |
+| `best.npz` | Model with the lowest recorded validation loss. Produced when validation runs. |
+| `metrics.csv` | Per-epoch training and validation loss components and grid assignment counts. |
+| `progress.csv` | Per-image training progress at the configured logging interval. Read by the live plot. |
+
+### Resume or train from saved weights
 
 ```bash
-python dataset_visuliser.py --dataset VOCdevkit
-python plot_traning.py --output runs/voc_cpu
+python trainer.py --resume runs/voc_cpu/latest.npz --output runs/voc_cpu --epochs 2
+python trainer.py --init-weights runs/voc_cpu/best.npz --output runs/voc_finetune --epochs 2
+```
+
+When resuming, use the original dataset and output directory to continue the
+same run and logs. Omit `--config` because the checkpoint supplies the model
+configuration. For a partial epoch, keep the original `--train-limit` and
+`--fixed-subset` settings. The partial epoch counts toward the requested
+additional epochs. After Ctrl+C, work since the most recent save must be
+repeated.
+
+Initializing from weights resets the epoch counter, partial progress, and
+best validation score. Choose a fresh output directory. When the output
+would otherwise be `runs/voc_cpu`, the trainer uses `runs/voc_cpu_finetune`.
+The checkpoint supplies the architecture and seed in both modes. Pass
+`--learning-rate` again if you want to keep a custom rate.
+
+## Viewers
+
+### YOLO prediction viewer
+
+```bash
 python prediction_viewer.py --dataset VOCdevkit --checkpoint runs/voc_cpu/latest.npz
 ```
 
-The dataset browser displays VOC annotations. The live plot reads training
-and validation CSV files. The prediction viewer compares checkpoint predictions
-with annotations. Adjust the confidence cutoff and the overlap threshold used
-by non-maximum suppression (NMS), or click a displayed prediction to inspect
-its scores. The two image panels share their zoom.
+| Option | Default | Purpose |
+| --- | --- | --- |
+| `--checkpoint PATH` | File picker | Select a trainer `.npz` checkpoint. |
+| `--dataset PATH` | Auto-detect or folder picker | Select the VOC root. |
+| `--device {cpu,cuda}` | `cpu` | Select the inference device. |
+| `--split {train,val,trainval}` | `val` | Choose which images to browse. |
+| `--threshold VALUE` | `0.25` | Initial confidence cutoff from zero to one. |
+| `--iou VALUE` | `0.5` | Initial overlap cutoff for non-maximum suppression, from zero to one. |
+| `--max-detections N` | `30` | Maximum predictions displayed per image. |
+| `--shuffle` | Off | Shuffle browse order at startup. |
 
-## Model layout
+- **Browse** with Previous, Next, Random, the Left and Right arrows, or R.
+  Type a one-based position in Index and press Enter to jump.
+- **Confidence** filters predictions by objectness times class probability.
+  Lower it to see weaker predictions.
+- **NMS overlap** controls how much two boxes of the same class can overlap
+  before the weaker box is suppressed. Lower values remove more overlaps.
+  Use the **NMS** checkbox to disable suppression.
+- **Boxes** and **Labels** control the overlays. **Reset filters** restores
+  the startup thresholds and enables all three checkboxes.
+- **Inspect a prediction** by clicking its box to see its confidence,
+  objectness, class probability, and grid position. The image panels share
+  their zoom and pan.
 
-The network takes an RGB tensor in `(3, H, W)` order and returns a
-`(5 + num_classes, S, S)` grid. Each cell contains an objectness logit,
-four linear box values, and class logits. The box center uses offsets
-relative to the cell, and width and height are fractions of the image.
+### VOC annotation browser
 
-The architecture must produce the configured grid size using valid
-convolutions and optional max pooling. Filter groups within a layer share
-kernel dimensions and stride. `DetectionLoss` assigns VOC boxes to grid
-cells and ignores difficult objects unless a trainable object occupies
-the same cell.
+```bash
+python dataset_visuliser.py --dataset VOCdevkit --split train --size 128
+```
 
-To change a hidden layer's activation, edit its `activation` in
-`model_config.json` and pass `--config model_config.json` when starting a new
-run. Built-ins include `relu`, `leaky_relu`, and `linear`. To add one, register
-its forward function and gradient in `activation.py`. Use the provided `xp`
-argument for array operations on either device. Keep the detector output layer
-linear for the existing loss and decoder.
+Omit `--dataset` to auto-detect a local VOC root or choose a folder.
+`--split` accepts `train` (default), `val`, or `trainval`.
+`--size N` resizes to N × N. Omit it for native resolution.
+`--shuffle` randomizes browse order.
+
+Use Previous, Next, Random, the Left and Right arrows, or R to browse.
+Enter a one-based index to jump. Toggle Boxes and Labels independently.
+The annotation panel shows box coordinates and the difficult and truncated
+flags from VOC.
+
+### Live training loss
+
+```bash
+python plot_traning.py --output runs/voc_cpu
+```
+
+Pass the same `--output` directory used by the trainer. The default is
+`runs/voc_cpu`. The plot reads `progress.csv` for training loss and
+`metrics.csv` for validation markers. It refreshes every three seconds.
+Keep `--log-every` above zero when you want live training points. Use the
+Matplotlib toolbar to pan, zoom, or restore the full plot.
+
+Run any script with `--help` to see its options in the terminal.
+
+## Customize the model
+
+Copy `model_config.json`, edit it, and pass it to a fresh run with
+`--config PATH`. Use `--dry-run` to check the resulting shape first.
+
+| Field | Meaning |
+| --- | --- |
+| `input_shape` | RGB input in `[3, height, width]` order. Images are resized to match. |
+| `grid_size` | Expected width and height of the square output grid. The architecture must produce this size. |
+| `num_classes` | Class channels. The bundled dataset and viewers use the 20 VOC classes in the order defined in `vocDataset.py`. |
+| `architecture` | Ordered list of convolution stages, each with `filter_groups`, an `activation`, and optional `pool`. |
+| `filter_groups` | Each group sets `count`, `kernel`, and optional `stride` (default `1`). All groups in one stage share kernel dimensions and stride. |
+| `pool` | `null` or an object with `kernel` and optional `stride`. Pool stride defaults to its kernel size. |
+
+Kernel sizes and strides accept a single integer or a pair in height, width
+order. Convolution uses valid padding. The final stage needs
+`5 + num_classes` filters, a linear activation, and `pool: null`.
+Each output cell holds one objectness logit, four raw box values, and the
+class logits. Box centers are offsets relative to the cell. Width and
+height are fractions of the image dimensions. The trainer keeps the largest
+object when several trainable objects share a cell and ignores cells with
+only difficult objects.
+
+To switch a hidden layer's activation, edit its `activation` field.
+Built-ins are `relu`, `leaky_relu`, and `linear` (also named `identity` or
+`none`). To add a custom activation, call
+`register(name, forward, backward)` in `activation.py` after defining
+both functions. The function signatures are `forward(z, xp)` and
+`backward(z, gradient, xp)`. Use `xp` for array operations so the same
+functions run on NumPy and CuPy. Register the name before constructing or
+loading a model that uses it.
