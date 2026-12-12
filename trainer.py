@@ -1,7 +1,7 @@
 """VOC2012 object detector trainer with optional CUDA acceleration.
 
-Epoch-based run:
-    python trainer.py --epochs 5 --train-limit 0 --val-limit 50
+Epoch-based run with a seeded 60/40 trainval split and 25-image batches:
+    python trainer.py --epochs 5 --train-limit 0 --val-limit 0
 
 New run using previously learned filters:
     python trainer.py --init-weights runs/voc_cpu/latest.npz --epochs 5
@@ -18,7 +18,8 @@ saved epoch counter. Training stops only after the requested epochs finish.
 from __future__ import annotations
 
 import argparse
-from collections import OrderedDict
+from collections import OrderedDict, deque
+from concurrent.futures import ThreadPoolExecutor
 import csv
 import json
 from pathlib import Path
@@ -49,8 +50,14 @@ LOSS_DEFAULTS = {
     "box_weight": 5.0, "class_weight": 1.0, "positive_weight": 1.0,
     "negative_weight": 0.25, "collision": "largest",
 }
-METRICS = ["total", "objectness", "box", "classification", "positives", "negatives",
+METRICS = ["total", "objectness", "box", "classification", "class_errors", "positives", "negatives",
            "ignored_cells", "dropped_collisions"]
+
+
+def summarize_metrics(sums, count):
+    result = {key: sums.get(key, 0.) / count for key in METRICS}
+    result["class_error_pct"] = 100. * sums.get("class_errors", 0.) / sums["positives"] if sums.get("positives", 0.) else 0.
+    return result
 
 
 def validate_config(config):
@@ -161,6 +168,29 @@ class CachedDataset:
         return sample
 
 
+class IndexedDataset:
+    """A fixed, disjoint view of one VOC trainval dataset."""
+    def __init__(self, dataset, indices):
+        self.dataset = dataset
+        self.indices = np.asarray(indices, dtype=np.int64)
+
+    def __len__(self):
+        return len(self.indices)
+
+    def __getitem__(self, index):
+        return self.dataset[int(self.indices[index])]
+
+
+def split_indices(dataset_len, train_fraction, seed):
+    if not 0 < train_fraction < 1:
+        raise ValueError("Train fraction must be between zero and one")
+    count = round(dataset_len * train_fraction)
+    if not 0 < count < dataset_len:
+        raise ValueError("Dataset is too small for both training and validation")
+    indices = np.random.default_rng(seed).permutation(dataset_len)
+    return indices[:count], indices[count:]
+
+
 def sample_indices(dataset_len, limit, seed, epoch, fixed_subset):
     if dataset_len < 1:
         raise ValueError("Dataset is empty")
@@ -180,19 +210,68 @@ def append_metrics(path, epoch, phase, metrics):
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     new = not path.exists() or path.stat().st_size == 0
+    columns = ["epoch", "phase", *METRICS, "class_error_pct"]
+    if not new:
+        with path.open(newline="", encoding="utf-8") as handle:
+            columns = next(csv.reader(handle))
     with path.open("a", newline="", encoding="utf-8") as handle:
-        writer = csv.DictWriter(handle, fieldnames=["epoch", "phase", *METRICS])
+        writer = csv.DictWriter(handle, fieldnames=columns)
         if new:
             writer.writeheader()
-        writer.writerow({"epoch": epoch, "phase": phase,
-                         **{key: metrics.get(key, 0.) for key in METRICS}})
+        values = {"epoch": epoch, "phase": phase, **metrics}
+        writer.writerow({key: values.get(key, 0.) for key in columns})
         handle.flush()
 
 
+def add_csv_columns(path, columns):
+    """Extend older run logs so a resumed run can write new metrics safely."""
+    path = Path(path)
+    if not path.is_file() or path.stat().st_size == 0:
+        return
+    with path.open(newline="", encoding="utf-8") as handle:
+        reader = csv.DictReader(handle)
+        old_columns = reader.fieldnames or []
+        missing = [column for column in columns if column not in old_columns]
+        if not missing:
+            return
+        rows = list(reader)
+    temporary = path.with_name(path.name + ".tmp")
+    with temporary.open("w", newline="", encoding="utf-8") as handle:
+        writer = csv.DictWriter(handle, fieldnames=[*old_columns, *missing])
+        writer.writeheader()
+        writer.writerows(rows)
+    temporary.replace(path)
+
+
+def load_batches(dataset, indices, batch_size, prefetch_batches):
+    """Keep a bounded number of decoded batches ready on a loader thread."""
+    chunks = (indices[i:i + batch_size] for i in range(0, len(indices), batch_size))
+
+    def load(chunk):
+        return [dataset[int(index)] for index in chunk]
+
+    if not prefetch_batches:
+        for chunk in chunks:
+            yield load(chunk)
+        return
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        pending = deque()
+        for _ in range(prefetch_batches + 1):
+            chunk = next(chunks, None)
+            if chunk is not None:
+                pending.append(executor.submit(load, chunk))
+        while pending:
+            samples = pending.popleft().result()
+            chunk = next(chunks, None)
+            if chunk is not None:
+                pending.append(executor.submit(load, chunk))
+            yield samples
+
+
 def train_epoch(model, ds, loss_fn, *, epoch, seed, limit, fixed_subset,
-                learning_rate, started, planned_last_epoch, log_every,
+                learning_rate, batch_size, started, planned_last_epoch, log_every,
                 checkpoint_every, checkpoint_seconds, checkpoint_callback,
-                resume_progress=None, progress_callback=None):
+                prefetch_batches=0, resume_progress=None, progress_callback=None):
     indices = sample_indices(len(ds), limit, seed, epoch, fixed_subset)
     total = len(indices)
     if resume_progress:
@@ -202,62 +281,71 @@ def train_epoch(model, ds, loss_fn, *, epoch, seed, limit, fixed_subset,
         sums = {k: float(v) for k, v in resume_progress["sums"].items()}
         if not 0 <= seen <= total:
             raise ValueError("Invalid saved training position")
+        if seen != total and seen % batch_size:
+            raise ValueError("Checkpoint position is not at a completed batch")
     else:
         seen, sums = 0, {}
     phase_start = time.monotonic()
     session_seen_start = seen
     save_at = phase_start
-    while seen < total:
-        sample = ds[int(indices[seen])]
-        # The detector grid is small. Keep VOC target assignment and loss on CPU.
-        predictions = to_numpy(model.forward(sample["image"]))
-        metrics, grad = loss_fn(predictions, sample)
-        if not np.isfinite(metrics["total"]) or not np.isfinite(grad).all():
-            raise FloatingPointError(f"Nonfinite loss/gradient: {sample['image_id']}")
+    last_saved = seen
+    for samples in load_batches(ds, indices[seen:], batch_size, prefetch_batches):
         model.zero_grad()
-        model.backward(grad, input_gradient=False)
+        images = np.stack([sample["image"] for sample in samples])
+        predictions = model.forward(images)
+        batch_metrics, grad = loss_fn.batch(predictions, samples, xp=model.xp)
+        if not all(np.isfinite(metric["total"]) for metric in batch_metrics) or not bool(model.xp.isfinite(grad).all()):
+            raise FloatingPointError(f"Nonfinite loss/gradient near {samples[0]['image_id']}")
+        model.backward(grad / len(samples), input_gradient=False)
         model.step(learning_rate)
-        for k in METRICS:
-            sums[k] = sums.get(k, 0.) + float(metrics.get(k, 0.))
-        seen += 1
         now = time.monotonic()
-        if log_every and (seen % log_every == 0 or seen == total):
-            elapsed = max(now-started, 1.e-6)
-            speed = (seen-session_seen_start) / max(now-phase_start, 1.e-6)
-            mean = sums["total"] / seen
-            epoch_eta = ((total-seen)/speed) if speed > 0 else None
-            eta = f"{epoch_eta/60:.1f}m" if epoch_eta is not None else "recalculating"
-            remaining_images = (total-seen) + max(0, planned_last_epoch-epoch)*total
-            total_eta = f"{remaining_images/speed/60:.1f}m" if speed > 0 else "recalculating"
-            if progress_callback is not None:
-                progress_callback(epoch, seen, metrics, mean, now - started)
-            print(f"[TRAIN] epoch={epoch} image={seen}/{total} ({100*seen/total:.1f}%) "
-                  f"loss={metrics['total']:.4f} avg={mean:.4f} "
-                  f"obj={metrics['objectness']:.4f} box={metrics['box']:.4f} "
-                  f"cls={metrics['classification']:.4f} "
-                  f"elapsed={elapsed/60:.1f}m "
-                  f"epoch_eta={eta} run_eta~{total_eta} (excl. validation) "
-                  f"cache={ds.hits}/{ds.hits+ds.misses}", flush=True)
-        if (checkpoint_every and seen % checkpoint_every == 0) or (checkpoint_seconds and now-save_at >= checkpoint_seconds):
+        for metrics in batch_metrics:
+            for k in METRICS:
+                sums[k] = sums.get(k, 0.) + float(metrics.get(k, 0.))
+            seen += 1
+            if log_every and (seen % log_every == 0 or seen == total):
+                elapsed = max(now-started, 1.e-6)
+                speed = (seen-session_seen_start) / max(now-phase_start, 1.e-6)
+                mean = sums["total"] / seen
+                epoch_eta = ((total-seen)/speed) if speed > 0 else None
+                eta = f"{epoch_eta/60:.1f}m" if epoch_eta is not None else "recalculating"
+                remaining_images = (total-seen) + max(0, planned_last_epoch-epoch)*total
+                total_eta = f"{remaining_images/speed/60:.1f}m" if speed > 0 else "recalculating"
+                if progress_callback is not None:
+                    progress_callback(epoch, seen, metrics, mean,
+                                      100. * sums.get("class_errors", 0.) / sums["positives"] if sums.get("positives", 0.) else 0.,
+                                      now - started)
+                print(f"[TRAIN] epoch={epoch} image={seen}/{total} ({100*seen/total:.1f}%) "
+                      f"loss={metrics['total']:.4f} avg={mean:.4f} "
+                      f"obj={metrics['objectness']:.4f} box={metrics['box']:.4f} "
+                      f"cls={metrics['classification']:.4f} "
+                      f"elapsed={elapsed/60:.1f}m "
+                      f"epoch_eta={eta} run_eta~{total_eta} (excl. validation) "
+                      f"cache={ds.hits}/{ds.hits+ds.misses}", flush=True)
+        if (checkpoint_every and seen-last_saved >= checkpoint_every) or (checkpoint_seconds and now-save_at >= checkpoint_seconds):
             checkpoint_callback(epoch-1, {"epoch":epoch,"seen":seen,"total":total,"sums":sums})
             save_at = now
-    return {k: sums.get(k,0.)/total for k in METRICS}
+            last_saved = seen
+    return summarize_metrics(sums, total)
 
 
-def validate_epoch(model, ds, loss_fn, *, epoch, limit, log_every):
-    indices = np.arange(len(ds))[:(limit or None)]
+def validate_epoch(model, ds, loss_fn, *, epoch, limit, seed, log_every, batch_size=25, prefetch_batches=0):
+    indices = sample_indices(len(ds), limit, seed + 1_000_000, epoch, False)
     totals = {}
     started = time.monotonic()
-    for seen, index in enumerate(indices, 1):
-        sample = ds[int(index)]
-        metrics, _ = loss_fn(to_numpy(model.forward(sample["image"], cache=False)), sample)
-        for k in METRICS:
-            totals[k] = totals.get(k,0.) + float(metrics.get(k,0.))
-        if log_every and (seen % log_every == 0 or seen == len(indices)):
-            print(f"[VAL] epoch={epoch} image={seen}/{len(indices)} "
-                  f"loss={metrics['total']:.4f} avg={totals['total']/seen:.4f} "
-                  f"elapsed={time.monotonic()-started:.1f}s", flush=True)
-    return {k: totals.get(k,0.)/len(indices) for k in METRICS}
+    seen = 0
+    for samples in load_batches(ds, indices, batch_size, prefetch_batches):
+        images = np.stack([sample["image"] for sample in samples])
+        batch_metrics, _ = loss_fn.batch(model.forward(images, cache=False), samples, xp=model.xp)
+        for metrics in batch_metrics:
+            for k in METRICS:
+                totals[k] = totals.get(k,0.) + float(metrics.get(k,0.))
+            seen += 1
+            if log_every and (seen % log_every == 0 or seen == len(indices)):
+                print(f"[VAL] epoch={epoch} image={seen}/{len(indices)} "
+                      f"loss={metrics['total']:.4f} avg={totals['total']/seen:.4f} "
+                      f"elapsed={time.monotonic()-started:.1f}s", flush=True)
+    return summarize_metrics(totals, len(indices))
 
 
 def parse_args(argv=None):
@@ -268,8 +356,13 @@ def parse_args(argv=None):
                         help="Device for convolution, pooling, and model updates")
     parser.add_argument("--epochs", type=int, default=1, help="Additional epochs to attempt")
     parser.add_argument("--train-limit", type=int, default=0, help="Training images/epoch; 0 means full split")
-    parser.add_argument("--val-limit", type=int, default=50, help="Validation images/epoch; 0 means full split")
-    parser.add_argument("--learning-rate", type=float, default=1.e-4)
+    parser.add_argument("--val-limit", type=int, default=0, help="Validation images/epoch; 0 means full split")
+    parser.add_argument("--train-fraction", type=float, default=0.6, help="Fraction of VOC trainval used for training")
+    parser.add_argument("--batch-size", type=int, default=25, help="Images per averaged gradient update")
+    parser.add_argument("--validate-every", type=int, default=5, help="Run validation every N epochs, and at the last epoch")
+    parser.add_argument("--prefetch-batches", type=int, default=2, help="Decoded batches to prepare ahead on a loader thread; 0 disables")
+    parser.add_argument("--no-disk-cache", action="store_true", help="Disable reusable decoded-image and annotation cache")
+    parser.add_argument("--learning-rate", type=float, default=1.e-3)
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--output", type=Path, default=Path("runs/voc_cpu"))
     parser.add_argument("--resume", type=Path,
@@ -289,8 +382,10 @@ def parse_args(argv=None):
 
 def main(argv=None):
     args = parse_args(argv)
-    if args.epochs < 1 or min(args.train_limit,args.val_limit,args.log_every,args.checkpoint_every,args.cache_images) < 0:
+    if args.epochs < 1 or args.batch_size < 1 or args.validate_every < 1 or min(args.train_limit,args.val_limit,args.log_every,args.checkpoint_every,args.cache_images,args.prefetch_batches) < 0:
         raise ValueError("Epochs must be positive and image counts nonnegative")
+    if not np.isfinite(args.train_fraction) or not 0 < args.train_fraction < 1:
+        raise ValueError("Train fraction must be between zero and one")
     if not np.isfinite(args.checkpoint_seconds) or args.checkpoint_seconds < 0:
         raise ValueError("Checkpoint interval must be finite and nonnegative")
     if not np.isfinite(args.learning_rate) or args.learning_rate <= 0:
@@ -329,11 +424,15 @@ def main(argv=None):
         progress = meta.get("progress")
         best_val = meta.get("best_val")
         saved_options = meta.get("training_options") or {}
+        if "train_fraction" not in saved_options or "batch_size" not in saved_options:
+            raise ValueError("This checkpoint used the older split or per-image updates. Start a new run instead of resuming it.")
+        for key in ("train_fraction", "batch_size", "train_limit", "fixed_subset", "val_limit", "no_validation"):
+            if saved_options.get(key) != getattr(args, key):
+                raise ValueError(f"Resume requires the original {key}={saved_options.get(key)}")
         # Exact in-epoch resume requires identical image ordering and subset.
         if progress:
-            for key, value in (("train_limit", args.train_limit), ("fixed_subset", args.fixed_subset)):
-                if key in saved_options and saved_options[key] != value:
-                    raise ValueError(f"Resume changes {key}. Reuse --train-limit and --fixed-subset from original run")
+            if progress["seen"] % args.batch_size and progress["seen"] != progress["total"]:
+                raise ValueError("Checkpoint does not end at a batch boundary")
     else:
         config = json.loads(args.config.read_text(encoding="utf-8")) if args.config else DEFAULT_CONFIG
         loss_config, seed, completed, progress, best_val = dict(LOSS_DEFAULTS), args.seed, 0, None, None
@@ -357,13 +456,7 @@ def main(argv=None):
           f"parameters={sum(f.weights.size+1 for f in filter_objects(model)):,}", flush=True)
     if args.dry_run:
         return model
-    h,w = config["input_shape"][1:]
-    train = CachedDataset(VOCDataset(args.dataset,split="train",image_size=(h,w),normalize=True),args.cache_images)
-    val = None if args.no_validation else CachedDataset(
-        VOCDataset(args.dataset,split="val",image_size=(h,w),normalize=True),args.cache_images)
-    loss_fn=DetectionLoss(num_classes=config["num_classes"],**loss_config)
-    # Training-from-weights must never overwrite the source checkpoint.
-    # Avoid accidentally mixing this run's metrics with an older run.
+    # A fresh run must not overwrite checkpoints or mix metrics with an older run.
     if args.init_weights:
         source = args.init_weights.resolve()
         if (args.output / "latest.npz").resolve() == source or (
@@ -372,26 +465,38 @@ def main(argv=None):
                 "Output would overwrite the initialization checkpoint. "
                 "Use --output to select a different directory."
             )
-        for name in ("latest.npz", "metrics.csv", "progress.csv"):
+    if not args.resume:
+        for name in ("latest.npz", "best.npz", "metrics.csv", "progress.csv"):
             if (args.output / name).exists():
                 raise ValueError(
                     f"New training run output already contains {name}: {args.output}. "
                     "Choose a fresh --output directory to protect existing progress."
                 )
+    h,w = config["input_shape"][1:]
+    cache_dir = None if args.no_disk_cache else args.output / "sample_cache"
+    dataset = VOCDataset(args.dataset,split="trainval",image_size=(h,w),normalize=True,cache_dir=cache_dir)
+    train_indices, val_indices = split_indices(len(dataset), args.train_fraction, seed)
+    train = CachedDataset(IndexedDataset(dataset, train_indices),args.cache_images)
+    val = None if args.no_validation else CachedDataset(IndexedDataset(dataset, val_indices),args.cache_images)
+    loss_fn=DetectionLoss(num_classes=config["num_classes"],**loss_config)
     args.output.mkdir(parents=True,exist_ok=True)
+    add_csv_columns(args.output/"metrics.csv", [*METRICS, "class_error_pct"])
+    add_csv_columns(args.output/"progress.csv", ["class_error_pct"])
     (args.output/"config.json").write_text(json.dumps(config,indent=2)+"\n",encoding="utf-8")
     started = time.monotonic()
-    options={"train_limit":args.train_limit,"fixed_subset":args.fixed_subset}
+    options={"train_limit":args.train_limit,"fixed_subset":args.fixed_subset,
+             "train_fraction":args.train_fraction,"batch_size":args.batch_size,
+             "val_limit":args.val_limit,"no_validation":args.no_validation}
     latest=args.output/"latest.npz"
     progress_csv=args.output/"progress.csv"
 
-    def log_progress(epoch, seen, metrics, mean, elapsed):
+    def log_progress(epoch, seen, metrics, mean, class_error_pct, elapsed):
         new=not progress_csv.exists() or progress_csv.stat().st_size == 0
         with progress_csv.open("a",newline="",encoding="utf-8") as handle:
             writer=csv.writer(handle)
-            if new: writer.writerow(["epoch","image","elapsed_seconds","loss","mean_loss","objectness","box","classification"])
+            if new: writer.writerow(["epoch","image","elapsed_seconds","loss","mean_loss","objectness","box","classification","class_error_pct"])
             writer.writerow([epoch,seen,round(elapsed,2),metrics["total"],mean,
-                             metrics["objectness"],metrics["box"],metrics["classification"]])
+                             metrics["objectness"],metrics["box"],metrics["classification"],class_error_pct])
 
     def checkpoint(epoch, in_epoch=None):
         save_checkpoint(latest,model,config,loss_config,epoch,seed,
@@ -401,7 +506,10 @@ def main(argv=None):
 
     print(f"Dataset: train={len(train)} val={len(val) if val else 0} "
           f"cache={args.cache_images} images | stopping after {args.epochs} epoch(s)",flush=True)
-    print(f"Started: checkpoint every {args.checkpoint_every} images / {args.checkpoint_seconds}s; "
+    print(f"Started: batch size={args.batch_size}; validation every {args.validate_every} epochs; "
+          f"prefetch={args.prefetch_batches} batches; disk cache={'off' if args.no_disk_cache else 'on'}; "
+          f"checkpoint every {args.checkpoint_every} images / {args.checkpoint_seconds}s "
+          f"(at completed batches); "
           f"validation={'on' if val else 'off'}",flush=True)
     epoch = progress["epoch"] if progress else completed+1
     stop_epoch = completed+args.epochs
@@ -411,20 +519,21 @@ def main(argv=None):
             print(f"\n[EPOCH] {epoch} started | training {args.train_limit or len(train)} images",flush=True)
             metrics = train_epoch(model, train, loss_fn, epoch=epoch,seed=seed,
                                   limit=args.train_limit,fixed_subset=args.fixed_subset,
-                                  learning_rate=args.learning_rate,
+                                  learning_rate=args.learning_rate,batch_size=args.batch_size,
                                   started=started,planned_last_epoch=stop_epoch,
                                   log_every=args.log_every,checkpoint_every=args.checkpoint_every,
                                   checkpoint_seconds=args.checkpoint_seconds,
                                   checkpoint_callback=checkpoint,resume_progress=last_progress,
-                                  progress_callback=log_progress)
+                                  progress_callback=log_progress,prefetch_batches=args.prefetch_batches)
             last_progress=None
             append_metrics(args.output/"metrics.csv",epoch,"train",metrics)
             print(f"[EPOCH] {epoch} training mean loss={metrics['total']:.5f}",flush=True)
             # Save at epoch boundary BEFORE validation: no completed training progress is lost.
             checkpoint(epoch)
-            if val:
+            if val and (epoch % args.validate_every == 0 or epoch == stop_epoch):
                 val_metrics=validate_epoch(model,val,loss_fn,epoch=epoch,
-                                           limit=args.val_limit,log_every=args.log_every)
+                                           limit=args.val_limit,seed=seed,log_every=args.log_every,
+                                           batch_size=args.batch_size,prefetch_batches=args.prefetch_batches)
                 if val_metrics is not None:
                     append_metrics(args.output/"metrics.csv",epoch,"val",val_metrics)
                     value=val_metrics["total"]

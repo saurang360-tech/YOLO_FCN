@@ -1,7 +1,7 @@
 # YOLO_FCN
 
 A Pascal VOC 2012 object detector with a configurable convolutional network,
-single-image SGD training, and optional NVIDIA CUDA acceleration through CuPy.
+averaged-gradient training, and optional NVIDIA CUDA acceleration through CuPy.
 It predicts one box per grid cell.
 
 ## Setup
@@ -63,8 +63,12 @@ VOCdevkit/
         trainval.txt
 ```
 
-Training uses `train.txt`. Validation uses `val.txt` unless you pass
-`--no-validation`. The viewers use the split you select.
+Training reads `trainval.txt` and makes a reproducible, disjoint 60% training / 40%
+validation split using `--seed`. Images are shuffled within each split each
+epoch. The default validation loss averages all images in the 40% split. The
+prediction viewer defaults to this same `run-val` split when you open a new
+checkpoint; its `--split run-train` option shows the corresponding training set.
+The annotation browser continues to use the official VOC splits.
 
 ```bash
 python trainer.py --config model_config.json --dry-run
@@ -74,7 +78,10 @@ python trainer.py --dataset VOCdevkit --epochs 5 --output runs/voc_cpu
 
 The dry run checks the architecture without opening the dataset. The smoke run
 trains on four images and validates on two. The last command trains on the
-full training split and validates on 50 images per epoch.
+full 60% training split and validates on the full 40% validation split every
+five epochs and at the end.
+Weights update once per batch using the average gradient of 25 images by
+default; the final shorter batch is averaged over its actual image count.
 
 ## NVIDIA CUDA on Fedora
 
@@ -92,9 +99,10 @@ python prediction_viewer.py --device cuda --dataset VOCdevkit --checkpoint runs/
 ```
 
 The CUDA dry run exercises forward and backward passes before opening the
-dataset. The GPU handles model layers, backpropagation, and parameter updates.
-Dataset loading, target assignment, detection loss, and prediction display
-run on the CPU. The same checkpoints work on both devices. See the
+dataset. The GPU handles batched model layers, detection loss, backpropagation,
+and parameter updates. Dataset loading and target assignment run on the CPU,
+with background prefetch and a reusable decoded-sample cache. Prediction
+display runs on the CPU. The same checkpoints work on both devices. See the
 [CuPy installation guide](https://docs.cupy.dev/en/stable/install.html) for
 compatible driver and wheel versions.
 
@@ -107,23 +115,32 @@ compatible driver and wheel versions.
 | `--device {cpu,cuda}` | `cpu` | Select NumPy CPU execution or CuPy CUDA execution. |
 | `--epochs N` | `1` | Number of additional completed epochs to attempt. |
 | `--train-limit N` | `0` | Training images per epoch. Zero uses the full split. |
-| `--val-limit N` | `50` | Validation images per epoch. Zero uses the full split. |
+| `--val-limit N` | `0` | Validation images per epoch. Zero uses the full split. A limit samples a new shuffled subset each epoch. |
+| `--train-fraction F` | `0.6` | Fraction of VOC `trainval` images used for training; the rest are validation. |
+| `--batch-size N` | `25` | Images whose gradients are averaged before each weight update. |
+| `--validate-every N` | `5` | Validate every N epochs and at the final epoch of this command. |
+| `--prefetch-batches N` | `2` | Decoded batches prepared ahead on a loader thread. Zero disables prefetch. |
+| `--no-disk-cache` | Off | Disable the reusable decoded-image and annotation cache under the output directory. |
 | `--fixed-subset` | Off | Reuse the same limited training subset each epoch while reshuffling its order. |
 | `--no-validation` | Off | Skip validation. Only the training split is required. |
-| `--learning-rate RATE` | `0.0001` | SGD step size. |
+| `--learning-rate RATE` | `0.001` | Averaged-gradient update step size. |
 | `--seed N` | `42` | Weight initialization and training order for a fresh model. |
 | `--output PATH` | `runs/voc_cpu` | Directory for checkpoints and CSV logs. |
 | `--resume PATH` | None | Continue from the epoch or image position in a checkpoint. |
 | `--init-weights PATH` | None | Start a fresh run using checkpoint weights. |
 | `--log-every N` | `1` | Log progress every N images and at the end of the split. Zero disables per-image progress and the live training CSV. |
-| `--checkpoint-every N` | `25` | Save every N training images. Zero disables this trigger. |
-| `--checkpoint-seconds SECONDS` | `300` | Save once the interval has elapsed, checked between training images. Zero disables this trigger. |
+| `--checkpoint-every N` | `25` | Save after a completed batch once at least N images have passed since the last save. Zero disables this trigger. |
+| `--checkpoint-seconds SECONDS` | `300` | Save after a completed batch once the interval has elapsed. Zero disables this trigger. |
 | `--cache-images N` | `16` | Maximum decoded samples kept in memory per split. Zero disables caching. |
 | `--dry-run` | Off | Build and validate the model without opening the dataset or writing run files. |
 
 Use `--cache-images 0` to minimize RAM use. Increase `--log-every` to reduce
-console and CSV writes. Periodic checkpoints are saved when either enabled
-trigger is reached. The trainer also saves at epoch boundaries.
+console and CSV writes. Periodic checkpoints are saved at completed batch
+boundaries when either enabled trigger is reached. A crash during a batch can
+lose work since the last checkpoint. The trainer also saves at epoch boundaries.
+The disk cache is populated as images are first used and reused on later epochs
+and after resuming a run. It stores resized RGB images and parsed annotations
+under the run's `sample_cache` directory, which does not enter Git.
 
 ### Run files
 
@@ -132,8 +149,8 @@ trigger is reached. The trainer also saves at epoch boundaries.
 | `config.json` | The architecture used by the run. |
 | `latest.npz` | Most recent saved model and training position. |
 | `best.npz` | Model with the lowest recorded validation loss. Produced when validation runs. |
-| `metrics.csv` | Per-epoch training and validation loss components and grid assignment counts. |
-| `progress.csv` | Per-image training progress at the configured logging interval. Read by the live plot. |
+| `metrics.csv` | Per-epoch training and validation loss, class error percentage, and grid assignment counts. |
+| `progress.csv` | Training loss and class error progress at the configured logging interval. Read by the live plot. |
 
 ### Resume or train from saved weights
 
@@ -144,8 +161,9 @@ python trainer.py --init-weights runs/voc_cpu/best.npz --output runs/voc_finetun
 
 When resuming, use the original dataset and output directory to continue the
 same run and logs. Omit `--config` because the checkpoint supplies the model
-configuration. For a partial epoch, keep the original `--train-limit` and
-`--fixed-subset` settings. The partial epoch counts toward the requested
+configuration. Keep the original `--train-fraction`, `--batch-size`,
+`--train-limit`, `--val-limit`, `--fixed-subset`, and `--no-validation` settings.
+The partial epoch counts toward the requested
 additional epochs. After Ctrl+C, work since the most recent save must be
 repeated.
 
@@ -154,6 +172,9 @@ best validation score. Choose a fresh output directory. When the output
 would otherwise be `runs/voc_cpu`, the trainer uses `runs/voc_cpu_finetune`.
 The checkpoint supplies the architecture and seed in both modes. Pass
 `--learning-rate` again if you want to keep a custom rate.
+Checkpoints from the earlier official train/val split cannot be resumed with
+this trainer. Start a fresh run in a new output directory to evaluate the new
+split fairly.
 
 ## Viewers
 
@@ -168,7 +189,7 @@ python prediction_viewer.py --dataset VOCdevkit --checkpoint runs/voc_cpu/latest
 | `--checkpoint PATH` | File picker | Select a trainer `.npz` checkpoint. |
 | `--dataset PATH` | Auto-detect or folder picker | Select the VOC root. |
 | `--device {cpu,cuda}` | `cpu` | Select the inference device. |
-| `--split {train,val,trainval}` | `val` | Choose which images to browse. |
+| `--split {train,val,trainval,run-train,run-val}` | `run-val` for new checkpoints | Choose official VOC or this run's 60/40 split. |
 | `--threshold VALUE` | `0.25` | Initial confidence cutoff from zero to one. |
 | `--iou VALUE` | `0.5` | Initial overlap cutoff for non-maximum suppression, from zero to one. |
 | `--max-detections N` | `30` | Maximum predictions displayed per image. |
@@ -212,6 +233,10 @@ python plot_traning.py --output runs/voc_cpu
 Pass the same `--output` directory used by the trainer. The default is
 `runs/voc_cpu`. The plot reads `progress.csv` for training loss and
 `metrics.csv` for validation markers. It refreshes every three seconds.
+The lower panel shows class error percentage: the share of assigned,
+non-difficult objects whose predicted class is wrong. This does not measure
+bounding-box accuracy or false positives. Older logs do not contain historical
+class error values; new training entries include them.
 Keep `--log-every` above zero when you want live training points. Use the
 Matplotlib toolbar to pan, zoom, or restore the full plot.
 

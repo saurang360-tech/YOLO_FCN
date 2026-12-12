@@ -1,8 +1,4 @@
-"""Vectorized valid convolution on CPU or CUDA.
-
-Each feature map owns a Filter.
-Input/output tensors are unbatched (C,H,W) float32.
-"""
+"""Vectorized valid convolution on CPU or CUDA for CHW or NCHW inputs."""
 import numpy as np
 from filter import Filter
 import activation
@@ -36,6 +32,7 @@ class ConvLayer:
         self.last_input = None
         self.last_z = None
         self.last_patches = None
+        self.single_input = False
 
     @staticmethod
     def _pair(value):
@@ -59,6 +56,8 @@ class ConvLayer:
         return len(self.filters)
 
     def output_shape(self, input_shape):
+        if len(input_shape) == 4:
+            return (input_shape[0], *self.output_shape(input_shape[1:]))
         c, h, w = input_shape
         if c != self.filters[0].weights.shape[0]:
             raise ValueError('Input depth mismatch')
@@ -69,57 +68,65 @@ class ConvLayer:
     def forward(self, x, *, cache=True):
         xp = self.xp
         x = xp.asarray(x, dtype=np.float32)
-        if x.ndim != 3:
-            raise ValueError('Expected a single (C,H,W) image')
+        if x.ndim not in (3, 4):
+            raise ValueError('Expected (C,H,W) or (N,C,H,W) images')
+        single = x.ndim == 3
+        if single:
+            x = x[None]
         self.output_shape(x.shape)
-        # (C,OH,OW,KH,KW), as a strided view; no im2col memory copy.
-        patches = xp.lib.stride_tricks.sliding_window_view(x, (self.kh, self.kw), axis=(1, 2))
-        patches = patches[:, ::self.sh, ::self.sw]
+        patches = xp.lib.stride_tricks.sliding_window_view(x, (self.kh, self.kw), axis=(2, 3))
+        patches = patches[:, :, ::self.sh, ::self.sw]
         if xp is np:
-            z = np.einsum('cijab,fcab->fij', patches, self.weights, optimize=True)
+            z = np.einsum('ncijab,fcab->nfij', patches, self.weights, optimize=True)
         else:
-            # Pack spatial windows as rows for one CUDA matrix multiplication.
-            _, oh, ow, _, _ = patches.shape
-            patches = patches.transpose(1, 2, 0, 3, 4).reshape(oh * ow, -1)
-            z = (self.weights.reshape(self.out_channels, -1) @ patches.T).reshape(-1, oh, ow)
-        z += self.biases[:, None, None]
+            # Pack every image's spatial windows into one matrix multiplication.
+            n, _, oh, ow, _, _ = patches.shape
+            patches = patches.transpose(0, 2, 3, 1, 4, 5).reshape(n * oh * ow, -1)
+            z = (patches @ self.weights.reshape(self.out_channels, -1).T).reshape(n, oh, ow, -1).transpose(0, 3, 1, 2)
+        z += self.biases[None, :, None, None]
+        self.single_input = single
         self.last_input, self.last_z, self.last_patches = (x, z, patches) if cache else (None, None, None)
-        return self._activate(z, xp)
+        result = self._activate(z, xp)
+        return result[0] if single else result
 
     def backward(self, output_gradient, *, input_gradient=True):
         if self.last_input is None:
             raise RuntimeError('Call forward before backward')
         xp = self.xp
         gradient = xp.asarray(output_gradient, dtype=np.float32)
+        if self.single_input:
+            gradient = gradient[None]
         delta = self._activation_gradient(self.last_z, gradient, xp)
         if delta.shape != self.last_z.shape:
             raise ValueError('Output gradient shape mismatch')
-        self.grad_biases += delta.sum(axis=(1, 2))
+        self.grad_biases += delta.sum(axis=(0, 2, 3))
         weights = self.weights
         if xp is np:
-            dw = np.einsum('fij,cijab->fcab', delta, self.last_patches, optimize=True)
+            dw = np.einsum('nfij,ncijab->fcab', delta, self.last_patches, optimize=True)
         else:
-            delta_flat = delta.reshape(self.out_channels, -1)
-            dw = (delta_flat @ self.last_patches).reshape(weights.shape)
+            delta_flat = delta.transpose(0, 2, 3, 1).reshape(-1, self.out_channels)
+            dw = (delta_flat.T @ self.last_patches).reshape(weights.shape)
         self.grad_weights += dw
         if not input_gradient:
             return None
         dx = xp.zeros_like(self.last_input)
         if xp is not np:
             # Compute gradients for all window offsets in one CUDA GEMM.
-            patch_gradient = (weights.reshape(self.out_channels, -1).T @ delta_flat).reshape(
-                self.last_input.shape[0], self.kh, self.kw, *delta.shape[1:]
+            n, channels = self.last_input.shape[:2]
+            oh, ow = delta.shape[2:]
+            patch_gradient = (delta_flat @ weights.reshape(self.out_channels, -1)).reshape(
+                n, oh, ow, channels, self.kh, self.kw
             )
         # Each kernel offset contributes to the overlapped regions of the input.
         for a in range(self.kh):
             for b in range(self.kw):
                 if xp is np:
-                    contribution = np.einsum('fij,fc->cij', delta, weights[:, :, a, b], optimize=True)
+                    contribution = np.einsum('nfij,fc->ncij', delta, weights[:, :, a, b], optimize=True)
                 else:
-                    contribution = patch_gradient[:, a, b]
-                dx[:, a:a+self.sh*delta.shape[1]:self.sh,
-                   b:b+self.sw*delta.shape[2]:self.sw] += contribution
-        return dx
+                    contribution = patch_gradient[:, :, :, :, a, b].transpose(0, 3, 1, 2)
+                dx[:, :, a:a+self.sh*delta.shape[2]:self.sh,
+                   b:b+self.sw*delta.shape[3]:self.sw] += contribution
+        return dx[0] if self.single_input else dx
 
     def zero_grad(self):
         self.grad_weights.fill(0)

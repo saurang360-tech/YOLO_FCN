@@ -27,7 +27,7 @@ from matplotlib.widgets import Button, CheckButtons, Slider, TextBox
 import numpy as np
 
 from array_backend import to_numpy
-from trainer import load_checkpoint, make_network, read_checkpoint
+from trainer import load_checkpoint, make_network, read_checkpoint, split_indices
 from vocDataset import VOCDataset, VOC_CLASSES
 
 COLORS = plt.get_cmap("tab20").colors
@@ -419,7 +419,8 @@ def main(argv=None):
     parser.add_argument("--dataset",type=Path,default=None)
     parser.add_argument("--device", choices=("cpu", "cuda"), default="cpu",
                         help="Device for model inference")
-    parser.add_argument("--split",choices=("train","val","trainval"),default="val")
+    parser.add_argument("--split",choices=("train","val","trainval","run-train","run-val"),
+                        default=None, help="Default: run-val for a 60/40 checkpoint, otherwise official VOC val")
     parser.add_argument("--threshold",type=float,default=.25)
     parser.add_argument("--iou",type=float,default=.5)
     parser.add_argument("--max-detections",type=int,default=30)
@@ -432,6 +433,11 @@ def main(argv=None):
     if not args.checkpoint.is_file():
         parser.error(f"Checkpoint not found: {args.checkpoint}")
     meta=read_checkpoint(args.checkpoint)
+    options = meta.get("training_options") or {}
+    if args.split is None:
+        args.split = "run-val" if "train_fraction" in options else "val"
+    if args.split.startswith("run-") and "train_fraction" not in options:
+        parser.error("This checkpoint has no saved 60/40 split")
     try:
         model = make_network(meta["config"], int(meta["seed"]), device=args.device)
     except ValueError as exc:
@@ -441,8 +447,14 @@ def main(argv=None):
     if dataset_root is None:
         return
     _,h,w=meta["config"]["input_shape"]
-    dataset=VOCDataset(dataset_root,split=args.split,image_size=(h,w),
+    source_split = "trainval" if args.split.startswith("run-") else args.split
+    dataset=VOCDataset(dataset_root,split=source_split,image_size=(h,w),
                        normalize=True,include_difficult=True)
+    if args.split.startswith("run-"):
+        train_indices, val_indices = split_indices(len(dataset), options["train_fraction"], int(meta["seed"]))
+        indices = train_indices if args.split == "run-train" else val_indices
+        dataset.image_ids = [dataset.image_ids[int(i)] for i in indices]
+        dataset.split = args.split
     browser=PredictionBrowser(model,dataset,threshold=args.threshold,
                               iou_threshold=args.iou,max_detections=args.max_detections,
                               shuffle=args.shuffle,epoch=meta["epoch"])

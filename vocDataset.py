@@ -5,6 +5,7 @@ channels-first (3,H,W) format and bounding boxes in absolute pixel coordinates.
 DetectionLoss assigns these boxes to grid cells during training.
 """
 from pathlib import Path
+import hashlib
 import xml.etree.ElementTree as ET
 
 import numpy as np
@@ -35,7 +36,7 @@ class VOCDataset:
     sample['image_id'], sample['original_size'], sample['size']: metadata.
     """
     def __init__(self, root, split='train', image_size=None,
-                 normalize=True, include_difficult=True):
+                 normalize=True, include_difficult=True, cache_dir=None):
         root = Path(root).expanduser()
         if (root / 'VOC2012').is_dir():
             root = root / 'VOC2012'
@@ -52,6 +53,11 @@ class VOCDataset:
                 raise ValueError('image_size must be (height, width), positive integers')
             image_size = tuple(image_size)
         self.image_size = image_size
+        self.cache_dir = None
+        if cache_dir is not None:
+            key = f'{root.resolve()}|{image_size}|{include_difficult}'
+            self.cache_dir = Path(cache_dir) / hashlib.sha256(key.encode()).hexdigest()[:16]
+            self.cache_dir.mkdir(parents=True, exist_ok=True)
 
         split_path = root / 'ImageSets' / 'Main' / f'{split}.txt'
         if not split_path.is_file():
@@ -66,6 +72,19 @@ class VOCDataset:
 
     def __getitem__(self, index):
         image_id = self.image_ids[index]
+        cache_path = self.cache_dir / f'{image_id}.npz' if self.cache_dir else None
+        if cache_path is not None and cache_path.is_file():
+            with np.load(cache_path, allow_pickle=False) as cached:
+                image = cached['image']
+                if self.normalize:
+                    image = image.astype(np.float32) / np.float32(255)
+                return {
+                    'image': image, 'boxes': cached['boxes'], 'labels': cached['labels'],
+                    'difficult': cached['difficult'], 'truncated': cached['truncated'],
+                    'image_id': image_id,
+                    'original_size': tuple(int(x) for x in cached['original_size']),
+                    'size': tuple(int(x) for x in cached['size']),
+                }
         image_path = self.root / 'JPEGImages' / f'{image_id}.jpg'
         annotation_path = self.root / 'Annotations' / f'{image_id}.xml'
 
@@ -77,12 +96,9 @@ class VOCDataset:
                 img = img.resize((new_w, new_h), Image.Resampling.BILINEAR)
             else:
                 new_w, new_h = img.size
-            if self.normalize:
-                rgb = np.asarray(img, dtype=np.float32)
-                rgb /= 255.0
-            else:
-                rgb = np.array(img, dtype=np.uint8)
-        image = np.transpose(rgb, (2, 0, 1))  # (3,H,W), RGB order
+            rgb = np.asarray(img, dtype=np.uint8)
+        image_uint8 = np.transpose(rgb, (2, 0, 1)).copy()
+        image = image_uint8.astype(np.float32) / np.float32(255) if self.normalize else image_uint8
 
         root = ET.parse(annotation_path).getroot()
         boxes, labels, difficult, truncated = [], [], [], []
@@ -112,7 +128,7 @@ class VOCDataset:
             difficult.append(is_difficult)
             truncated.append(is_truncated)
 
-        return {
+        sample = {
             'image': image,
             'boxes': np.asarray(boxes, dtype=np.float32).reshape(-1, 4),
             'labels': np.asarray(labels, dtype=np.int64),
@@ -122,6 +138,14 @@ class VOCDataset:
             'original_size': (original_h, original_w),
             'size': (new_h, new_w),
         }
+        if cache_path is not None:
+            temporary = cache_path.with_name(cache_path.name + '.tmp')
+            with temporary.open('wb') as handle:
+                np.savez(handle, image=image_uint8, boxes=sample['boxes'], labels=sample['labels'],
+                         difficult=sample['difficult'], truncated=sample['truncated'],
+                         original_size=np.asarray(sample['original_size']), size=np.asarray(sample['size']))
+            temporary.replace(cache_path)
+        return sample
 
     def class_name(self, class_id):
         return VOC_CLASSES[int(class_id)]

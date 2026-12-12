@@ -1,4 +1,4 @@
-"""Configurable CPU or CUDA convolution/pooling stack for one (C,H,W) image.
+"""Configurable CPU or CUDA convolution/pooling stack for CHW or NCHW images.
 
 The requested detection grid size S is validated, never silently resized.
 """
@@ -35,8 +35,8 @@ class LayerStack:
 
     def forward(self, x, *, cache=True):
         x = self.xp.asarray(x, dtype=np.float32)
-        if x.shape != self.input_shape:
-            raise ValueError(f'Expected {self.input_shape}, got {x.shape}')
+        if x.shape != self.input_shape and (x.ndim != 4 or x.shape[1:] != self.input_shape):
+            raise ValueError(f'Expected {self.input_shape} or (N,{self.input_shape}), got {x.shape}')
         for layer in self.layers:
             x = layer.forward(x, cache=cache)
         return x
@@ -47,8 +47,8 @@ class LayerStack:
 
     def backward(self, output_gradient, *, input_gradient=True):
         gradient = self.xp.asarray(output_gradient, dtype=np.float32)
-        if gradient.shape != self.output_shape:
-            raise ValueError(f'Expected output gradient {self.output_shape}, got {gradient.shape}')
+        if gradient.shape != self.output_shape and (gradient.ndim != 4 or gradient.shape[1:] != self.output_shape):
+            raise ValueError(f'Expected output gradient {self.output_shape} or batched, got {gradient.shape}')
         for index in range(len(self.layers) - 1, -1, -1):
             layer = self.layers[index]
             if index == 0 and not input_gradient:

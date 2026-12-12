@@ -74,3 +74,38 @@ def test_device_training_and_checkpoint_parity(backend, monkeypatch, tmp_path):
                                cpu.forward(image), rtol=1e-5, atol=1e-6)
     with pytest.raises(RuntimeError, match="Call forward before backward"):
         accelerated.backward(upstream)
+
+
+@pytest.mark.parametrize("device", ["cpu", "cuda"])
+def test_batched_network_matches_averaged_single_image_gradients(device):
+    if device == "cuda":
+        cupy = pytest.importorskip("cupy")
+        try:
+            if not cupy.cuda.runtime.getDeviceCount():
+                pytest.skip("No CUDA device")
+        except cupy.cuda.runtime.CUDARuntimeError as exc:
+            pytest.skip(f"CUDA driver unavailable: {exc}")
+    config = {
+        "input_shape": [3, 8, 10], "num_classes": 2, "grid_size": 5,
+        "architecture": [
+            {"filter_groups": [{"count": 3, "kernel": [3, 2], "stride": [1, 2]}],
+             "activation": "leaky_relu", "pool": {"kernel": [2, 1], "stride": 1}},
+            {"filter_groups": [{"count": 7, "kernel": 1}], "activation": "linear"},
+        ],
+    }
+    individual = make_network(config, 7, device=device)
+    batched = make_network(config, 7, device=device)
+    rng = np.random.default_rng(9)
+    images = rng.normal(size=(3, *individual.input_shape)).astype(np.float32)
+    gradients = rng.normal(size=(3, *individual.output_shape)).astype(np.float32)
+    individual.zero_grad()
+    outputs = []
+    for image, gradient in zip(images, gradients, strict=True):
+        outputs.append(to_numpy(individual.forward(image)))
+        individual.backward(gradient / len(images), input_gradient=False)
+    batched.zero_grad()
+    np.testing.assert_allclose(to_numpy(batched.forward(images)), outputs, rtol=2e-5, atol=2e-5)
+    batched.backward(gradients / len(images), input_gradient=False)
+    for expected, actual in zip(filter_objects(individual), filter_objects(batched), strict=True):
+        np.testing.assert_allclose(to_numpy(actual.grad_weights), to_numpy(expected.grad_weights), rtol=3e-5, atol=3e-5)
+        np.testing.assert_allclose(to_numpy(actual.grad_bias), to_numpy(expected.grad_bias), rtol=3e-5, atol=3e-5)
