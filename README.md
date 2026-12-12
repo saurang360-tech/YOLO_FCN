@@ -6,20 +6,38 @@ It predicts one box per grid cell.
 
 ## Setup
 
-Run the commands in this README from the repository root. Create a Python
-environment and install the dependencies.
+Run these commands from the repository root. Create a separate `.venv` on
+each machine.
+
+### Linux
 
 ```bash
-python -m venv .venv
-```
-
-Activate it with `source .venv/bin/activate` on Linux or
-`.\.venv\Scripts\Activate.ps1` in Windows PowerShell.
-
-```bash
+python3 -m venv .venv
+source .venv/bin/activate
 python -m pip install -r requirements.txt
 python -m pytest -q tests
 ```
+
+### Windows PowerShell
+
+```powershell
+python -m venv .venv
+.\.venv\Scripts\Activate.ps1
+python -m pip install -r requirements.txt
+python -m pytest -q tests
+```
+
+If your installation uses the Windows Python Launcher, you can use
+`py -3 -m venv .venv` to create the environment. If PowerShell blocks
+activation, run the environment's Python directly.
+
+```powershell
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+.\.venv\Scripts\python.exe -m pytest -q tests
+```
+
+Start a new shell or run `deactivate` to leave the active environment. In a
+new shell, activate it again before running the training and viewer commands.
 
 The viewers need a graphical desktop. The annotation and prediction viewers
 use Tkinter for file dialogs. Run `python -m tkinter` to check that Tkinter is
@@ -27,8 +45,11 @@ available in your Python environment.
 
 ## Dataset and first run
 
-Use an extracted Pascal VOC 2012 detection dataset. Point `--dataset` at
-either `VOCdevkit` or its `VOC2012` subdirectory.
+This repository includes Pascal VOC 2012 under `VOCdevkit/VOC2012` (about
+1.83 GiB). The trainer defaults to `VOCdevkit`. To use a copy on another drive,
+point `--dataset` at either `VOCdevkit` or its `VOC2012` subdirectory.
+See the [PASCAL VOC project](https://www.robots.ox.ac.uk/~vgg/projects/pascal/VOC/)
+for attribution and the image-source terms.
 
 ```text
 VOCdevkit/
