@@ -14,7 +14,7 @@ class LayerStack:
         self.layers = []
         rng = np.random.default_rng(rng_seed)
         shape = self.input_shape
-        for index, config in enumerate(architecture):
+        for config in architecture:
             if config.get('padding', 'valid') not in ('valid', None, 0):
                 raise NotImplementedError('Padding support will be added later')
             groups = config['filter_groups']

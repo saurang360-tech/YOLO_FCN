@@ -53,6 +53,13 @@ def test_pool_backward():
     assert dx[0,1,1] == dx[0,1,3] == dx[0,3,1] == dx[0,3,3] == 1
 
 
+def test_pool_accumulates_overlapping_windows_and_uses_first_maximum():
+    pool = MaxPoolLayer(kernel_size=(1, 3), stride=(1, 1))
+    x = np.array([[[0, 4, 4, 1, 0]]], dtype=np.float32)
+    np.testing.assert_array_equal(pool.forward(x), [[[4, 4, 4]]])
+    np.testing.assert_array_equal(pool.backward([[[1, 2, 8]]]), [[[0, 3, 8, 0, 0]]])
+
+
 def test_mixed_filter_group_rejected():
     with pytest.raises(NotImplementedError):
         ConvLayer(3,[{'count':2,'kernel':2}, {'count':4,'kernel':3}])

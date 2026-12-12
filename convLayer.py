@@ -1,9 +1,10 @@
-"""CPU-only valid cross-correlation layer, with trainable backward pass.
+"""CPU-only vectorized valid convolution. Each feature map owns a Filter.
 
-Legacy idea retained: each output feature map is produced by an independent
-Filter object. A filter always spans all input channels.
+Uses NumPy sliding windows + einsum; no CUDA, PyTorch, or GPU backend.
+Input/output tensors are unbatched (C,H,W) float32.
 """
 import numpy as np
+from numpy.lib.stride_tricks import sliding_window_view
 from filter import Filter
 import activation
 
@@ -18,9 +19,7 @@ class ConvLayer:
                 raise ValueError('Filter count must be positive')
             shapes.add((self._pair(group['kernel']), self._pair(group.get('stride', 1))))
         if len(shapes) != 1:
-            raise NotImplementedError(
-                'Mixed kernel sizes or strides inside one ConvLayer are reserved for '
-                'the future padding/feature-map alignment module.')
+            raise NotImplementedError('Mixed kernel sizes or strides require future feature-map alignment')
         (self.kh, self.kw), (self.sh, self.sw) = next(iter(shapes))
         if min(self.kh, self.kw, self.sh, self.sw) <= 0:
             raise ValueError('Kernel dimensions and strides must be positive')
@@ -29,6 +28,7 @@ class ConvLayer:
         self.activation_name = activation_name
         self.last_input = None
         self.last_z = None
+        self.last_patches = None
 
     @staticmethod
     def _pair(value):
@@ -47,22 +47,22 @@ class ConvLayer:
         if c != self.filters[0].weights.shape[0]:
             raise ValueError('Input depth mismatch')
         if h < self.kh or w < self.kw:
-            raise ValueError(f'Kernel {(self.kh,self.kw)} larger than input {(h,w)}')
-        return (self.out_channels, (h-self.kh)//self.sh + 1,
-                (w-self.kw)//self.sw + 1)
+            raise ValueError(f'Kernel {(self.kh, self.kw)} larger than input {(h, w)}')
+        return self.out_channels, (h-self.kh)//self.sh+1, (w-self.kw)//self.sw+1
 
     def forward(self, x):
         x = np.asarray(x, dtype=np.float32)
         if x.ndim != 3:
-            raise ValueError('Expected a single image tensor (C,H,W), not a batch')
-        c, oh, ow = self.output_shape(x.shape)
-        z = np.empty((c, oh, ow), dtype=np.float32)
-        for f_idx, filt in enumerate(self.filters):
-            for i in range(oh):
-                for j in range(ow):
-                    patch = x[:, i*self.sh:i*self.sh+self.kh, j*self.sw:j*self.sw+self.kw]
-                    z[f_idx, i, j] = np.sum(patch * filt.weights) + filt.bias
-        self.last_input, self.last_z = x, z
+            raise ValueError('Expected a single (C,H,W) image')
+        self.output_shape(x.shape)
+        # (C,OH,OW,KH,KW), as a strided view; no im2col memory copy.
+        patches = sliding_window_view(x, (self.kh, self.kw), axis=(1,2))
+        patches = patches[:, ::self.sh, ::self.sw]
+        weights = np.stack([f.weights for f in self.filters])
+        biases = np.asarray([f.bias for f in self.filters], dtype=np.float32)
+        z = np.einsum('cijab,fcab->fij', patches, weights, optimize=True)
+        z = (z+biases[:,None,None]).astype(np.float32, copy=False)
+        self.last_input, self.last_z, self.last_patches = x, z, patches
         return activation.forward(z, self.activation_name)
 
     def backward(self, output_gradient):
@@ -71,24 +71,26 @@ class ConvLayer:
         delta = activation.backward(self.last_z, np.asarray(output_gradient, dtype=np.float32), self.activation_name)
         if delta.shape != self.last_z.shape:
             raise ValueError('Output gradient shape mismatch')
-        x = self.last_input
-        dx = np.zeros_like(x)
-        _, oh, ow = delta.shape
-        for f_idx, filt in enumerate(self.filters):
-            for i in range(oh):
-                for j in range(ow):
-                    sl = (slice(None), slice(i*self.sh, i*self.sh+self.kh),
-                          slice(j*self.sw, j*self.sw+self.kw))
-                    d = delta[f_idx, i, j]
-                    filt.grad_weights += d * x[sl]
-                    filt.grad_bias += d
-                    dx[sl] += d * filt.weights
+        # Kernel gradients sum over every spatial position where a weight was used.
+        dw = np.einsum('fij,cijab->fcab', delta, self.last_patches, optimize=True)
+        db = delta.sum(axis=(1,2))
+        weights = np.stack([f.weights for f in self.filters])
+        dx = np.zeros_like(self.last_input)
+        # Each kernel offset contributes to the overlapped regions of the input.
+        for a in range(self.kh):
+            for b in range(self.kw):
+                dx[:, a:a+self.sh*delta.shape[1]:self.sh,
+                   b:b+self.sw*delta.shape[2]:self.sw] += np.einsum(
+                       'fij,fc->cij',delta,weights[:,:,a,b],optimize=True)
+        for idx, f in enumerate(self.filters):
+            f.grad_weights += dw[idx]
+            f.grad_bias += db[idx]
         return dx
 
     def zero_grad(self):
-        for filt in self.filters:
-            filt.zero_grad()
+        for f in self.filters:
+            f.zero_grad()
 
     def step(self, learning_rate):
-        for filt in self.filters:
-            filt.step(learning_rate)
+        for f in self.filters:
+            f.step(learning_rate)

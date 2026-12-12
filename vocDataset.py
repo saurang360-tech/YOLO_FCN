@@ -2,7 +2,7 @@
 
 Keeps all three RGB channels (no grayscale conversion), returns images in
 channels-first (3,H,W) format and bounding boxes in absolute pixel coordinates.
-No objectness grid targets are generated here; that belongs in TargetEncoder.
+DetectionLoss assigns these boxes to grid cells during training.
 """
 from pathlib import Path
 import xml.etree.ElementTree as ET

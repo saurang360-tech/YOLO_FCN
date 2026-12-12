@@ -1,5 +1,6 @@
 """CPU-only non-overlapping or overlapping max-pool layer for (C,H,W)."""
 import numpy as np
+from numpy.lib.stride_tricks import sliding_window_view
 
 
 class MaxPoolLayer:
@@ -19,23 +20,22 @@ class MaxPoolLayer:
         c, h, w = input_shape
         if h < self.kh or w < self.kw:
             raise ValueError('Pooling kernel larger than input')
-        return c, (h-self.kh)//self.sh+1, (w-self.kw)//self.sw+1
+        return c, (h - self.kh) // self.sh + 1, (w - self.kw) // self.sw + 1
 
     def forward(self, x):
         x = np.asarray(x, dtype=np.float32)
         if x.ndim != 3:
             raise ValueError('Expected (C,H,W) tensor')
         c, oh, ow = self.output_shape(x.shape)
-        out = np.empty((c, oh, ow), dtype=np.float32)
+        windows = sliding_window_view(x, (self.kh, self.kw), axis=(1, 2))
+        patches = windows[:, ::self.sh, ::self.sw].reshape(c, oh, ow, self.kh * self.kw)
+        # Flatten each window in row-major order so ties use the first maximum.
+        winners = patches.argmax(axis=-1, keepdims=True)
+        out = np.take_along_axis(patches, winners, axis=-1)[..., 0]
+        rows, cols = np.divmod(winners[..., 0], self.kw)
         locations = np.empty((c, oh, ow, 2), dtype=np.int32)
-        for k in range(c):
-            for i in range(oh):
-                for j in range(ow):
-                    top, left = i*self.sh, j*self.sw
-                    patch = x[k, top:top+self.kh, left:left+self.kw]
-                    r, col = np.unravel_index(np.argmax(patch), patch.shape)
-                    out[k,i,j] = patch[r,col]
-                    locations[k,i,j] = (top+r,left+col)
+        locations[..., 0] = rows + np.arange(oh)[:, None] * self.sh
+        locations[..., 1] = cols + np.arange(ow) * self.sw
         self.last_shape, self.argmax_positions = x.shape, locations
         return out
 
@@ -46,10 +46,8 @@ class MaxPoolLayer:
         if grad.shape != self.argmax_positions.shape[:3]:
             raise ValueError('Output gradient shape mismatch')
         dx = np.zeros(self.last_shape, dtype=np.float32)
-        # += (not =) is essential when multiple pooling windows overlap.
-        for k in range(grad.shape[0]):
-            for i in range(grad.shape[1]):
-                for j in range(grad.shape[2]):
-                    r, col = self.argmax_positions[k,i,j]
-                    dx[k,r,col] += grad[k,i,j]
+        channels = np.arange(grad.shape[0])[:, None, None]
+        rows, cols = self.argmax_positions[..., 0], self.argmax_positions[..., 1]
+        # Overlapping windows can send gradients to the same input pixel.
+        np.add.at(dx, (channels, rows, cols), grad)
         return dx

@@ -1,0 +1,11 @@
+{
+  "input_shape": [3, 128, 128],
+  "grid_size": 14,
+  "num_classes": 20,
+  "architecture": [
+    {"filter_groups": [{"count": 16, "kernel": 3, "stride": 1}], "activation": "relu", "pool": {"kernel": 2, "stride": 2}},
+    {"filter_groups": [{"count": 32, "kernel": 3, "stride": 1}], "activation": "relu", "pool": {"kernel": 2, "stride": 2}},
+    {"filter_groups": [{"count": 64, "kernel": 3, "stride": 2}], "activation": "relu", "pool": null},
+    {"filter_groups": [{"count": 25, "kernel": 1, "stride": 1}], "activation": "linear", "pool": null}
+  ]
+}

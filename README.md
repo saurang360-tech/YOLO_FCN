@@ -1,29 +1,47 @@
-# CNN CPU starter (NumPy only)
+# YOLO_FCN
 
-This is a clean, functional starting implementation **based on** the previously discussed Filter/LayerStack design. The exact source of the older CNN repository was unavailable; this package does not claim to be an exact patch of those older files.
+A CPU-only NumPy object detector for Pascal VOC 2012. It trains a configurable
+convolutional network with SGD and predicts one box per grid cell.
 
-## Included
-- `filter.py`: Filter parameters, gradients, SGD step.
-- `activation.py`: ReLU, LeakyReLU, linear forward/backward functions.
-- `convLayer.py`: valid CPU convolution, filter banks, stride, backward.
-- `maxPoolLayer.py`: max pooling, argmax caching, backward.
-- `layerStack.py`: configurable stack, shape checks, explicit `grid_size=S`, unflattened output. Includes legacy-friendly `runStack`.
-- `example.py`: test configurations; prints a 14x14 detection output for an example 128x128 RGB architecture, and executes a tiny forward/backward update.
-- `tests/test_core.py`: gradient and shape tests.
+## Setup and training
 
-Run with Python 3 and NumPy:
+Install the dependencies, then point the trainer at a local `VOCdevkit` or
+`VOC2012` directory. The dataset should contain `JPEGImages`, `Annotations`,
+and `ImageSets/Main`.
 
 ```bash
-python example.py
+python -m pip install -r requirements.txt
 python -m pytest -q
+python trainer.py --config model_config.json --dry-run
+python trainer.py --dataset VOCdevkit --epochs 1 --train-limit 4 --val-limit 2
 ```
 
-Optional dependency for running tests: `pytest`. No CUDA, PyTorch, TensorFlow or CuPy.
+The trainer writes metrics, progress, and checkpoints under `runs/voc_cpu` by
+default. Use `--resume` to continue from a saved training position or
+`--init-weights` to start a new run using saved weights. When resuming a partial
+epoch, reuse the original `--train-limit` and `--fixed-subset` settings.
 
-## Not implemented yet
-VOC2012 dataset loader, grid target encoder, detection loss and its gradients, optimizer beyond basic SGD, data augmentation, checkpointing, inference decoder and NMS. This is **not** yet a complete trainable object detector.
+## Visualization
 
-Inputs and outputs use `(C,H,W)` for one image. The final 25 channels mean one objectness logit, 4 box predictions, and 20 VOC class logits at each spatial location. `S` must match architecture output height/width, without implicit resizing. `filter_groups` supports multiple entries but deliberately raises `NotImplementedError` if groups have distinct kernel dimensions or strides. Padding other than `valid` is rejected. Training an extensive dataset using this naive Python loop implementation will be extremely slow; vectorization is needed before a serious run.
+```bash
+python dataset_visuliser.py --dataset VOCdevkit
+python plot_traning.py --output runs/voc_cpu
+python prediction_viewer.py --dataset VOCdevkit --checkpoint runs/voc_cpu/latest.npz
+```
 
-## CUDA migration
-`activation.py`, `filter.py`, `convLayer.py`, `maxPoolLayer.py` perform array arithmetic and would require GPU-array equivalents or a shared array backend. The greatest effort is `convLayer.py` and `maxPoolLayer.py`, whose nested Python loops must be replaced with GPU kernels or GPU vectorized operations for performance. `layerStack.py` mostly orchestrates layers and can remain essentially unchanged, provided its array creation and conversion become backend-aware. Future dataset/XML parsing, loss configuration, and target assignment remain CPU-friendly (although loss computation can be accelerated).
+The dataset browser displays VOC annotations. The live plot reads training
+and validation CSV files. The prediction viewer compares checkpoint predictions
+with annotations and applies class-aware non-maximum suppression.
+
+## Model layout
+
+The network takes an RGB tensor in `(3, H, W)` order and returns a
+`(5 + num_classes, S, S)` grid. Each cell contains an objectness logit,
+four linear box values, and class logits. The box center uses offsets
+relative to the cell, and width and height are fractions of the image.
+
+The architecture must produce the configured grid size using valid
+convolutions and optional max pooling. Filter groups within a layer share
+kernel dimensions and stride. `DetectionLoss` assigns VOC boxes to grid
+cells and ignores difficult objects unless a trainable object occupies
+the same cell.
