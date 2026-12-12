@@ -1,4 +1,4 @@
-# CPU-only dependencies; no CUDA, PyTorch, TensorFlow, or CuPy.
+# Base dependencies. Install CuPy separately for optional CUDA acceleration.
 numpy>=1.26,<3
 Pillow>=10,<13
 pytest>=8,<10

@@ -5,7 +5,7 @@ Run:
     python prediction_viewer.py --checkpoint runs/voc_cpu/latest.npz
     python prediction_viewer.py --split val --threshold 0.35
 
-CPU-only NumPy inference. Model outputs are (5 + C, S, S) in CHW order.
+CPU or CUDA inference. Model outputs are (5 + C, S, S) in CHW order.
 The box convention matches detectionLoss.py:
   x/y = raw cell offsets; width/height = fractions of the image dimensions.
 No additional learned prediction layers are used.
@@ -25,6 +25,7 @@ from matplotlib.patches import Rectangle
 from matplotlib.widgets import Button, CheckButtons, Slider, TextBox
 import numpy as np
 
+from array_backend import to_numpy
 from trainer import load_checkpoint, make_network, read_checkpoint
 from vocDataset import VOCDataset, VOC_CLASSES
 
@@ -283,7 +284,7 @@ class PredictionBrowser:
         image = self._sample["image"]
         if image.shape != self.model.input_shape:
             raise ValueError(f"Dataset image {image.shape} does not match network {self.model.input_shape}")
-        self._raw = self.model.forward(image)
+        self._raw = to_numpy(self.model.forward(image))
         rgb = rgb_hwc(self._sample)
         h, w = rgb.shape[:2]
         for ax, artist, title in [
@@ -362,6 +363,8 @@ def main(argv=None):
     parser.add_argument("--checkpoint", type=Path, default=None,
                         help="Optional checkpoint path; omit to choose weights in a file picker")
     parser.add_argument("--dataset",type=Path,default=None)
+    parser.add_argument("--device", choices=("cpu", "cuda"), default="cpu",
+                        help="Device for model inference")
     parser.add_argument("--split",choices=("train","val","trainval"),default="val")
     parser.add_argument("--threshold",type=float,default=.25)
     parser.add_argument("--iou",type=float,default=.5)
@@ -375,7 +378,10 @@ def main(argv=None):
     if not args.checkpoint.is_file():
         parser.error(f"Checkpoint not found: {args.checkpoint}")
     meta=read_checkpoint(args.checkpoint)
-    model=make_network(meta["config"],int(meta["seed"]))
+    try:
+        model = make_network(meta["config"], int(meta["seed"]), device=args.device)
+    except ValueError as exc:
+        parser.error(str(exc))
     load_checkpoint(args.checkpoint,model)
     dataset_root=locate_dataset(args.dataset)
     if dataset_root is None:

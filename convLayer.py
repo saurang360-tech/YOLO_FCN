@@ -1,16 +1,15 @@
-"""CPU-only vectorized valid convolution. Each feature map owns a Filter.
+"""Vectorized valid convolution on CPU or CUDA.
 
-Uses NumPy sliding windows + einsum; no CUDA, PyTorch, or GPU backend.
+Each feature map owns a Filter.
 Input/output tensors are unbatched (C,H,W) float32.
 """
 import numpy as np
-from numpy.lib.stride_tricks import sliding_window_view
 from filter import Filter
 import activation
 
 
 class ConvLayer:
-    def __init__(self, input_depth, filter_groups, activation_name='relu', rng=None):
+    def __init__(self, input_depth, filter_groups, activation_name='relu', rng=None, *, xp=np):
         if not filter_groups:
             raise ValueError('At least one filter group is required')
         shapes = set()
@@ -23,7 +22,8 @@ class ConvLayer:
         (self.kh, self.kw), (self.sh, self.sw) = next(iter(shapes))
         if min(self.kh, self.kw, self.sh, self.sw) <= 0:
             raise ValueError('Kernel dimensions and strides must be positive')
-        self.filters = [Filter(input_depth, self.kh, self.kw, rng=rng)
+        self.xp = xp
+        self.filters = [Filter(input_depth, self.kh, self.kw, rng=rng, xp=xp)
                         for group in filter_groups for _ in range(group['count'])]
         self.activation_name = activation_name
         self.last_input = None
@@ -51,37 +51,56 @@ class ConvLayer:
         return self.out_channels, (h-self.kh)//self.sh+1, (w-self.kw)//self.sw+1
 
     def forward(self, x):
-        x = np.asarray(x, dtype=np.float32)
+        xp = self.xp
+        x = xp.asarray(x, dtype=np.float32)
         if x.ndim != 3:
             raise ValueError('Expected a single (C,H,W) image')
         self.output_shape(x.shape)
         # (C,OH,OW,KH,KW), as a strided view; no im2col memory copy.
-        patches = sliding_window_view(x, (self.kh, self.kw), axis=(1,2))
+        patches = xp.lib.stride_tricks.sliding_window_view(x, (self.kh, self.kw), axis=(1, 2))
         patches = patches[:, ::self.sh, ::self.sw]
-        weights = np.stack([f.weights for f in self.filters])
-        biases = np.asarray([f.bias for f in self.filters], dtype=np.float32)
-        z = np.einsum('cijab,fcab->fij', patches, weights, optimize=True)
+        weights = xp.stack([f.weights for f in self.filters])
+        biases = xp.stack([xp.asarray(f.bias, dtype=np.float32) for f in self.filters])
+        if xp is np:
+            z = np.einsum('cijab,fcab->fij', patches, weights, optimize=True)
+        else:
+            # Pack spatial windows as rows for one CUDA matrix multiplication.
+            _, oh, ow, _, _ = patches.shape
+            patches = patches.transpose(1, 2, 0, 3, 4).reshape(oh * ow, -1)
+            z = (weights.reshape(self.out_channels, -1) @ patches.T).reshape(-1, oh, ow)
         z = (z+biases[:,None,None]).astype(np.float32, copy=False)
         self.last_input, self.last_z, self.last_patches = x, z, patches
-        return activation.forward(z, self.activation_name)
+        return activation.forward(z, self.activation_name, xp=xp)
 
     def backward(self, output_gradient):
         if self.last_input is None:
             raise RuntimeError('Call forward before backward')
-        delta = activation.backward(self.last_z, np.asarray(output_gradient, dtype=np.float32), self.activation_name)
+        xp = self.xp
+        gradient = xp.asarray(output_gradient, dtype=np.float32)
+        delta = activation.backward(self.last_z, gradient, self.activation_name, xp=xp)
         if delta.shape != self.last_z.shape:
             raise ValueError('Output gradient shape mismatch')
-        # Kernel gradients sum over every spatial position where a weight was used.
-        dw = np.einsum('fij,cijab->fcab', delta, self.last_patches, optimize=True)
         db = delta.sum(axis=(1,2))
-        weights = np.stack([f.weights for f in self.filters])
-        dx = np.zeros_like(self.last_input)
+        weights = xp.stack([f.weights for f in self.filters])
+        dx = xp.zeros_like(self.last_input)
+        if xp is np:
+            dw = np.einsum('fij,cijab->fcab', delta, self.last_patches, optimize=True)
+        else:
+            delta_flat = delta.reshape(self.out_channels, -1)
+            dw = (delta_flat @ self.last_patches).reshape(weights.shape)
+            # Compute gradients for all window offsets in one CUDA GEMM.
+            patch_gradient = (weights.reshape(self.out_channels, -1).T @ delta_flat).reshape(
+                self.last_input.shape[0], self.kh, self.kw, *delta.shape[1:]
+            )
         # Each kernel offset contributes to the overlapped regions of the input.
         for a in range(self.kh):
             for b in range(self.kw):
+                if xp is np:
+                    contribution = np.einsum('fij,fc->cij', delta, weights[:, :, a, b], optimize=True)
+                else:
+                    contribution = patch_gradient[:, a, b]
                 dx[:, a:a+self.sh*delta.shape[1]:self.sh,
-                   b:b+self.sw*delta.shape[2]:self.sw] += np.einsum(
-                       'fij,fc->cij',delta,weights[:,:,a,b],optimize=True)
+                   b:b+self.sw*delta.shape[2]:self.sw] += contribution
         for idx, f in enumerate(self.filters):
             f.grad_weights += dw[idx]
             f.grad_bias += db[idx]

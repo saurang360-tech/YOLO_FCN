@@ -1,14 +1,16 @@
-"""Configurable convolution/pooling stack; CPU only, single-image (C,H,W).
+"""Configurable CPU or CUDA convolution/pooling stack for one (C,H,W) image.
 
 The requested detection grid size S is validated, never silently resized.
 """
 import numpy as np
+from array_backend import array_module
 from convLayer import ConvLayer
 from maxPoolLayer import MaxPoolLayer
 
 
 class LayerStack:
-    def __init__(self, input_shape, architecture, grid_size=None, rng_seed=42):
+    def __init__(self, input_shape, architecture, grid_size=None, rng_seed=42, *, device="cpu"):
+        self.xp = array_module(device)
         self.input_shape = tuple(input_shape)
         self.grid_size = grid_size
         self.layers = []
@@ -18,12 +20,12 @@ class LayerStack:
             if config.get('padding', 'valid') not in ('valid', None, 0):
                 raise NotImplementedError('Padding support will be added later')
             groups = config['filter_groups']
-            conv = ConvLayer(shape[0], groups, config.get('activation', 'relu'), rng)
+            conv = ConvLayer(shape[0], groups, config.get('activation', 'relu'), rng, xp=self.xp)
             shape = conv.output_shape(shape)
             self.layers.append(conv)
             pool_config = config.get('pool')
             if pool_config is not None:
-                pool = MaxPoolLayer(pool_config['kernel'], pool_config.get('stride'))
+                pool = MaxPoolLayer(pool_config['kernel'], pool_config.get('stride'), xp=self.xp)
                 shape = pool.output_shape(shape)
                 self.layers.append(pool)
         self.output_shape = shape
@@ -32,7 +34,7 @@ class LayerStack:
                              f'{shape[1:]} (valid convolution, no padding).')
 
     def forward(self, x):
-        x = np.asarray(x, dtype=np.float32)
+        x = self.xp.asarray(x, dtype=np.float32)
         if x.shape != self.input_shape:
             raise ValueError(f'Expected {self.input_shape}, got {x.shape}')
         for layer in self.layers:
@@ -44,7 +46,7 @@ class LayerStack:
         return self.forward(inputImage)
 
     def backward(self, output_gradient):
-        gradient = np.asarray(output_gradient, dtype=np.float32)
+        gradient = self.xp.asarray(output_gradient, dtype=np.float32)
         if gradient.shape != self.output_shape:
             raise ValueError(f'Expected output gradient {self.output_shape}, got {gradient.shape}')
         for layer in reversed(self.layers):

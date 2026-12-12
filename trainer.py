@@ -1,4 +1,4 @@
-"""CPU-only VOC2012 object detector trainer; no CUDA, Torch, or GPU libraries.
+"""VOC2012 object detector trainer with optional CUDA acceleration.
 
 Epoch-based run:
     python trainer.py --epochs 5 --train-limit 0 --val-limit 50
@@ -27,6 +27,7 @@ import time
 
 import numpy as np
 
+from array_backend import to_numpy
 from detectionLoss import DetectionLoss
 from layerStack import LayerStack
 from vocDataset import VOCDataset
@@ -69,10 +70,10 @@ def validate_config(config):
     return config
 
 
-def make_network(config, seed):
+def make_network(config, seed, *, device="cpu"):
     validate_config(config)
     model = LayerStack(tuple(config["input_shape"]), config["architecture"],
-                       grid_size=config["grid_size"], rng_seed=seed)
+                       grid_size=config["grid_size"], rng_seed=seed, device=device)
     if model.output_shape != (5 + config["num_classes"], config["grid_size"], config["grid_size"]):
         raise ValueError(f"Unexpected output shape: {model.output_shape}")
     return model
@@ -90,8 +91,8 @@ def save_checkpoint(path, model, config, loss_config, epoch, seed, progress=None
     filters = filter_objects(model)
     arrays = {}
     for i, f in enumerate(filters):
-        arrays[f"w_{i}"] = f.weights.copy()
-        arrays[f"b_{i}"] = np.asarray(f.bias, dtype=np.float32)
+        arrays[f"w_{i}"] = to_numpy(f.weights).copy()
+        arrays[f"b_{i}"] = to_numpy(f.bias).astype(np.float32, copy=False)
     metadata = {
         "version": 1, "config": config, "loss_config": loss_config,
         "epoch": int(epoch), "seed": int(seed), "num_filters": len(filters),
@@ -127,8 +128,8 @@ def load_checkpoint(path, model):
                 raise ValueError(f"Filter {i} shape mismatch")
             if not np.isfinite(weights).all() or not np.isfinite(bias).all():
                 raise ValueError(f"Filter {i} has nonfinite values")
-            f.weights[...] = weights
-            f.bias = np.float32(bias.item())
+            f.weights[...] = f.xp.asarray(weights, dtype=f.weights.dtype)
+            f.bias = f.xp.asarray(bias, dtype=np.float32)[()]
     return meta
 
 
@@ -208,7 +209,8 @@ def train_epoch(model, ds, loss_fn, *, epoch, seed, limit, fixed_subset,
     save_at = phase_start
     while seen < total:
         sample = ds[int(indices[seen])]
-        predictions = model.forward(sample["image"])
+        # The detector grid is small. Keep VOC target assignment and loss on CPU.
+        predictions = to_numpy(model.forward(sample["image"]))
         metrics, grad = loss_fn(predictions, sample)
         if not np.isfinite(metrics["total"]) or not np.isfinite(grad).all():
             raise FloatingPointError(f"Nonfinite loss/gradient: {sample['image_id']}")
@@ -248,7 +250,7 @@ def validate_epoch(model, ds, loss_fn, *, epoch, limit, log_every):
     started = time.monotonic()
     for seen, index in enumerate(indices, 1):
         sample = ds[int(index)]
-        metrics, _ = loss_fn(model.forward(sample["image"]), sample)
+        metrics, _ = loss_fn(to_numpy(model.forward(sample["image"])), sample)
         for k in METRICS:
             totals[k] = totals.get(k,0.) + float(metrics.get(k,0.))
         if log_every and (seen % log_every == 0 or seen == len(indices)):
@@ -262,6 +264,8 @@ def parse_args(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.ArgumentDefaultsHelpFormatter)
     parser.add_argument("--dataset", type=Path, default=Path("VOCdevkit"))
     parser.add_argument("--config", type=Path, help="JSON architecture configuration")
+    parser.add_argument("--device", choices=("cpu", "cuda"), default="cpu",
+                        help="Device for convolution, pooling, and model updates")
     parser.add_argument("--epochs", type=int, default=1, help="Additional epochs to attempt")
     parser.add_argument("--train-limit", type=int, default=0, help="Training images/epoch; 0 means full split")
     parser.add_argument("--val-limit", type=int, default=50, help="Validation images/epoch; 0 means full split")
@@ -334,12 +338,21 @@ def main(argv=None):
         config = json.loads(args.config.read_text(encoding="utf-8")) if args.config else DEFAULT_CONFIG
         loss_config, seed, completed, progress, best_val = dict(LOSS_DEFAULTS), args.seed, 0, None, None
 
-    model = make_network(config,seed)
+    model = make_network(config, seed, device=args.device)
     if args.resume:
         load_checkpoint(args.resume, model)
     elif args.init_weights:
         load_checkpoint(args.init_weights, model)
-    print("CPU-only NumPy network (vectorized convolution)", flush=True)
+    if args.device == "cuda":
+        xp = model.xp
+        try:
+            output = model.forward(xp.zeros(model.input_shape, dtype=xp.float32))
+            model.backward(xp.zeros_like(output))
+            model.zero_grad()
+            xp.cuda.get_current_stream().synchronize()
+        except Exception as exc:
+            raise ValueError(f"CUDA network check failed: {exc}") from exc
+    print(f"Network device: {args.device} ({model.xp.__name__})", flush=True)
     print(f"Input {model.input_shape} -> output {model.output_shape}, "
           f"parameters={sum(f.weights.size+1 for f in filter_objects(model)):,}", flush=True)
     if args.dry_run:

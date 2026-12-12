@@ -1,4 +1,4 @@
-"""Watch CPU training loss in a separate Matplotlib window (live CSV reader).
+"""Watch training loss in a separate Matplotlib window (live CSV reader).
 
 Run while trainer.py is active:
     python plot_traning.py
@@ -27,7 +27,7 @@ def main():
     args=parser.parse_args()
     fig,ax=plt.subplots(figsize=(10,5.5))
     fig.subplots_adjust(bottom=.16)
-    ax.set_title('YOLO_FCN CPU training — live loss')
+    ax.set_title('YOLO_FCN training — live loss')
     ax.set_xlabel('Elapsed minutes')
     ax.set_ylabel('Loss')
     line,=ax.plot([],[],label='Training mean loss')

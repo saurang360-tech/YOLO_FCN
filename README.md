@@ -1,6 +1,7 @@
 # YOLO_FCN
 
-A CPU-only NumPy object detector for Pascal VOC 2012. It trains a configurable
+A NumPy object detector for Pascal VOC 2012 with optional NVIDIA CUDA
+acceleration through CuPy. It trains a configurable
 convolutional network with SGD and predicts one box per grid cell.
 
 ## Setup and training
@@ -20,6 +21,27 @@ The trainer writes metrics, progress, and checkpoints under `runs/voc_cpu` by
 default. Use `--resume` to continue from a saved training position or
 `--init-weights` to start a new run using saved weights. When resuming a partial
 epoch, reuse the original `--train-limit` and `--fixed-subset` settings.
+
+## NVIDIA CUDA on Fedora
+
+The default device is CPU. On a system with a working NVIDIA driver, run
+`nvidia-smi` and install the CuPy wheel for your driver and CUDA version in
+the same Python environment as the trainer. For CUDA 12, use the same setup as
+[natural-images-cnn](https://github.com/saurang360-tech/natural-images-cnn#optional-nvidia-gpu-training).
+
+```bash
+nvidia-smi
+python -m pip install 'cupy-cuda12x[ctk]'
+python trainer.py --device cuda --dry-run
+python trainer.py --device cuda --epochs 1 --train-limit 4 --val-limit 2 --output runs/voc_cuda
+python prediction_viewer.py --device cuda --checkpoint runs/voc_cuda/latest.npz
+```
+
+CUDA runs convolutions, activation functions, max pooling, backpropagation, and
+parameter updates on the GPU. Dataset loading, target assignment, and detection
+loss run on the CPU. The same `.npz` checkpoints work on either device.
+See the [CuPy installation guide](https://docs.cupy.dev/en/stable/install.html)
+for driver and wheel requirements.
 
 ## Visualization
 
