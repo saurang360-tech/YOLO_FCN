@@ -213,7 +213,7 @@ class PredictionBrowser:
                                  "Index", initial="1")
         self.index_box.on_submit(self.jump)
         self.threshold_slider = Slider(
-            self.fig.add_axes([.65, .052, .19, .029]),
+            self.fig.add_axes([.65, .052, .16, .029]),
             "Conf.", valmin=0, valmax=1, valinit=threshold, valstep=.01)
         self.threshold_slider.on_changed(lambda _: self.redraw_predictions())
         self.check = CheckButtons(
@@ -246,6 +246,8 @@ class PredictionBrowser:
         self.load_sample()
 
     def keypress(self, event):
+        if self.index_box.capturekeystrokes:
+            return
         if event.key == "left":
             self.move(-1)
         elif event.key == "right":
@@ -305,6 +307,12 @@ class PredictionBrowser:
         self.header.set_text(
             f'{self.position+1}/{len(self.order)} · {self._sample["image_id"]} '
             f'· {self.dataset.split} · checkpoint epoch {self.epoch}')
+        # Updating the displayed index must not submit another jump.
+        self.index_box.eventson = False
+        try:
+            self.index_box.set_val(str(self.position + 1))
+        finally:
+            self.index_box.eventson = True
         self.redraw_predictions()
 
     def redraw_predictions(self):

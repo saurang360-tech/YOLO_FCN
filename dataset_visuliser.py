@@ -115,6 +115,8 @@ class VOCDatasetBrowser:
         self.draw()
 
     def keypress(self, event) -> None:
+        if self.index_box.capturekeystrokes:
+            return
         if event.key == 'left':
             self.move(-1)
         elif event.key == 'right':
@@ -225,8 +227,12 @@ class VOCDatasetBrowser:
         hidden_count = max(0, len(boxes) - visible_limit)
         self.status.set_text('← / → browse  ·  R random  ·  Index is 1-based'
                              + (f'  ·  {hidden_count} more objects hidden' if hidden_count else ''))
-        # Avoid triggering TextBox callback when programmatically updating.
-        self.index_box.set_val(str(self.position+1)) if self.index_box.text != str(self.position+1) else None
+        # Updating the displayed index must not reload the image via jump().
+        self.index_box.eventson = False
+        try:
+            self.index_box.set_val(str(self.position + 1))
+        finally:
+            self.index_box.eventson = True
         self.fig.canvas.draw_idle()
 
 
