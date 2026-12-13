@@ -3,7 +3,7 @@
 import numpy as np
 
 
-FIELDS = ("horizontal_flip_prob", "brightness", "contrast", "saturation")
+FIELDS = ("horizontal_flip_prob", "rotation_prob", "brightness", "contrast", "saturation")
 
 
 def validate_augmentation(config):
@@ -23,21 +23,34 @@ def augment_sample(sample, config, rng):
     if not config:
         return sample
     flip = rng.random() < config.get("horizontal_flip_prob", 0)
+    rotate = rng.random() < config.get("rotation_prob", 0)
     brightness = config.get("brightness", 0)
     contrast = config.get("contrast", 0)
     saturation = config.get("saturation", 0)
-    if not flip and not (brightness or contrast or saturation):
+    if not flip and not rotate and not (brightness or contrast or saturation):
         return sample
 
     image = np.asarray(sample["image"], dtype=np.float32).copy()
     transformed = dict(sample)
+    boxes = np.asarray(sample["boxes"], dtype=np.float32).copy()
     if flip:
         image = image[:, :, ::-1].copy()
         width = image.shape[2]
-        boxes = np.asarray(sample["boxes"], dtype=np.float32).copy()
         old_left = boxes[:, 0].copy()
         boxes[:, 0] = width - boxes[:, 2]
         boxes[:, 2] = width - old_left
+    if rotate:
+        turns = int(rng.integers(1, 4))  # Counterclockwise: 90, 180, or 270 degrees.
+        for _ in range(turns):
+            width = image.shape[2]
+            image = np.rot90(image, axes=(1, 2)).copy()
+            old_left = boxes[:, 0].copy()
+            old_right = boxes[:, 2].copy()
+            boxes[:, 0] = boxes[:, 1]
+            boxes[:, 2] = boxes[:, 3]
+            boxes[:, 1] = width - old_right
+            boxes[:, 3] = width - old_left
+    if flip or rotate:
         transformed["boxes"] = boxes
     if contrast:
         factor = np.float32(rng.uniform(1 - contrast, 1 + contrast))

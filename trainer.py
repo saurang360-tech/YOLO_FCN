@@ -66,6 +66,8 @@ def validate_config(config):
     shape = config["input_shape"]
     if len(shape) != 3 or shape[0] != 3 or any(not isinstance(n, int) or n <= 0 for n in shape):
         raise ValueError("input_shape must be [3, height, width] with positive integers")
+    if (config.get("augmentation") or {}).get("rotation_prob", 0) and shape[1] != shape[2]:
+        raise ValueError("90-degree rotation augmentation requires square input images")
     s, classes = config["grid_size"], config["num_classes"]
     if not isinstance(s, int) or s <= 0 or not isinstance(classes, int) or classes <= 0:
         raise ValueError("grid_size and num_classes must be positive integers")

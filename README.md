@@ -117,13 +117,14 @@ python trainer.py --device cuda --config model_config_6layer.json \
 
 The 10% holdout is selected reproducibly using `--seed`. See
 [`TRAINING_IMPROVEMENTS.md`](TRAINING_IMPROVEMENTS.md) for what to test next and why.
-The six-layer config now enables box-aware training augmentation: a 50% chance
-of a horizontal flip, plus up to 15% brightness and contrast variation and 10%
-saturation variation. Flipped bounding boxes move with the image; validation
-images are never augmented. The transform is reproducible from the run seed,
+The six-layer config now enables box-aware training augmentation: independent
+50% chances of a horizontal flip and a 90°, 180°, or 270° rotation, plus up to
+15% brightness and contrast variation and 10% saturation variation. Bounding
+boxes move with flipped and rotated images; validation images are never
+augmented. The transform is reproducible from the run seed,
 epoch, and image position, including after an in-epoch checkpoint resume.
 Remove the `augmentation` object from a copied config to run a no-augmentation
-comparison. Rotations and crops are not enabled.
+comparison. Crops are not enabled. Quarter-turn rotations require square inputs.
 
 ## NVIDIA CUDA on Fedora
 
@@ -314,7 +315,7 @@ to fit GPU memory. Check it with `--dry-run` before training.
 | `filter_groups` | Each group sets `count`, `kernel`, and optional `stride` (default `1`). Groups with different kernels run as parallel branches and must produce the same spatial size. |
 | `pool` | `null` or an object with `kernel` and optional `stride`. Pool stride defaults to its kernel size. |
 | `padding` | `valid` (default) or `same` for convolutions that preserve spatial size when stride is 1. |
-| `augmentation` | Optional training-only horizontal flip probability and brightness, contrast, and saturation jitter amounts in `[0,1]`. Omit to disable. |
+| `augmentation` | Optional training-only horizontal flip and quarter-turn rotation probabilities, plus brightness, contrast, and saturation jitter amounts in `[0,1]`. Omit to disable. |
 
 Kernel sizes and strides accept a single integer or a pair in height, width
 order. The final stage needs

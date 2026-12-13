@@ -4,6 +4,7 @@
   "num_classes": 20,
   "augmentation": {
     "horizontal_flip_prob": 0.5,
+    "rotation_prob": 0.5,
     "brightness": 0.15,
     "contrast": 0.15,
     "saturation": 0.10
