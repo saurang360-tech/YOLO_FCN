@@ -1,0 +1,17 @@
+# Detector training improvements
+
+The eight-stage run overfit: its best validation loss was at epoch 50, then training loss continued down while validation loss rose. The next experiments should use the six-layer model, a fixed held-out split, and one change at a time. A lower training loss alone is not a success criterion.
+
+| Priority | Improvement | Purpose and what to check |
+| --- | --- | --- |
+| 1 | Add VOC detection mAP at IoU 0.5, per-class AP, and box IoU | Measure whether predicted **boxes and classes together** are correct. Current class error ignores box quality. Select checkpoints by held-out detection quality, not only training loss. |
+| 2 | Train on the combined VOC2007+VOC2012 **trainval** photos with a fixed, smaller validation fraction (for example 10%) | Give the model more distinct labeled scenes while keeping a reproducible holdout. The old 60/40 split used only 6,924 of 11,540 VOC2012 images for training. Do not mix any validation images or their masks into training. |
+| 3 | Add box-aware training augmentation: horizontal flips, modest crops/scaling, and color/exposure changes | Increase variation without inventing labels; transform every bounding box with its image. This directly tests whether limited visual diversity caused memorization. Keep validation images unaugmented. |
+| 4 | Add early stopping and a learning-rate schedule | Stop when held-out quality no longer improves and reduce update size when progress stalls. The eight-stage run's later epochs consumed time and made validation loss much worse. Preserve the best checkpoint. |
+| 5 | Add weight decay; evaluate batch normalization separately | Regularize weights and stabilize feature scales. Compare against the same six-layer baseline and split; neither is guaranteed to solve overfitting alone. |
+| 6 | Compare a pretrained compact backbone or pretrained detector | Test whether features learned from a larger image dataset help more than starting every convolution from random weights. This requires an architecture and weight-format change, so treat it as a separate experiment. |
+| 7 | Revisit the one-box-per-grid-cell detection head after mAP is available | Current assignment drops colliding objects in a cell. Multiple boxes/scales may improve crowded and small-object recall, but adds complexity and compute. Measure the failure first. |
+| 8 | Audit class counts, small-object performance, and difficult/truncated objects | Locate specific weak categories or image types before changing sampling or losses. More raw images may not help every class equally. |
+| 9 | Prune and quantize **after** a useful detector exists | Reduce chip memory and compute while checking the impact on mAP. Shrinking an overfit detector is not a substitute for making it generalize. |
+
+Run one controlled comparison at a time. First establish a six-layer baseline on the combined dataset, then add augmentation with the same seed, split, epoch budget, and evaluation. The standard VOC2007 benchmark keeps its test images separate from training; this combined dataset contains only the VOC2007 and VOC2012 **trainval** lists. See the [VOC2007 data page](https://www.robots.ox.ac.uk/~vgg/projects/pascal/VOC/voc2007/), [SSD's VOC07+12 setup](https://research.google.com/pubs/archive/44872.pdf), and [YOLOv2's training choices](https://openaccess.thecvf.com/content_cvpr_2017/papers/Redmon_YOLO9000_Better_Faster_CVPR_2017_paper.pdf).

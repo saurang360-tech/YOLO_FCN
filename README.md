@@ -83,6 +83,41 @@ five epochs and at the end.
 Weights update once per batch using the average gradient of 25 images by
 default; the final shorter batch is averaged over its actual image count.
 
+### Combined VOC2007 + VOC2012 detection data
+
+For a larger 20-class training pool, download the official [VOC2007
+train/validation archive](https://www.robots.ox.ac.uk/~vgg/projects/pascal/VOC/voc2007/)
+and build `VOCdevkit/VOC0712`:
+
+```bash
+curl -fL --retry 3 -o VOCtrainval_06-Nov-2007.tar \
+  https://www.robots.ox.ac.uk/~vgg/projects/pascal/VOC/voc2007/VOCtrainval_06-Nov-2007.tar
+python prepare_voc0712.py --archive VOCtrainval_06-Nov-2007.tar
+python trainer.py --device cuda --config model_config_6layer.json --dry-run
+```
+
+The builder reads the 5,011 VOC2007 and 11,540 VOC2012 **trainval** JPEGs,
+removes exact duplicate photos, and keeps only their detection XML annotations
+and the three split lists. The current result has **16,548 labeled photos**
+after excluding three duplicate VOC2007 photos. It does not include
+VOC2007 test images or segmentation masks. VOC2012 photos/annotations are
+hard-linked where possible, so the combined set does not duplicate their data.
+Delete the downloaded tar after the builder succeeds. The dataset is ignored by
+Git and can be rebuilt on another computer with the same commands.
+
+For a new six-layer baseline on this dataset, use a new output directory and
+specify the split explicitly; the historical runs used a different dataset and
+their losses should not be compared directly:
+
+```bash
+python trainer.py --device cuda --config model_config_6layer.json \
+  --dataset VOCdevkit/VOC0712 --train-fraction 0.9 --batch-size 8 \
+  --epochs 100 --output runs/voc0712_6layer_baseline
+```
+
+The 10% holdout is selected reproducibly using `--seed`. See
+[`TRAINING_IMPROVEMENTS.md`](TRAINING_IMPROVEMENTS.md) for what to test next and why.
+
 ## NVIDIA CUDA on Fedora
 
 Run `nvidia-smi` to check the GPU and driver. Install the CuPy wheel that
