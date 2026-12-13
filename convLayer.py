@@ -5,7 +5,7 @@ import activation
 
 
 class ConvLayer:
-    def __init__(self, input_depth, filter_groups, activation_name='relu', rng=None, *, xp=np):
+    def __init__(self, input_depth, filter_groups, activation_name='relu', rng=None, *, xp=np, padding='valid'):
         if not filter_groups:
             raise ValueError('At least one filter group is required')
         shapes = set()
@@ -18,6 +18,9 @@ class ConvLayer:
         (self.kh, self.kw), (self.sh, self.sw) = next(iter(shapes))
         if min(self.kh, self.kw, self.sh, self.sw) <= 0:
             raise ValueError('Kernel dimensions and strides must be positive')
+        if padding not in ('valid', 'same'):
+            raise ValueError('padding must be valid or same')
+        self.padding = padding
         self.xp = xp
         self.filters = [Filter(input_depth, self.kh, self.kw, rng=rng, xp=xp)
                         for group in filter_groups for _ in range(group['count'])]
@@ -33,6 +36,7 @@ class ConvLayer:
         self.last_z = None
         self.last_patches = None
         self.single_input = False
+        self.last_crop = None
 
     @staticmethod
     def _pair(value):
@@ -61,6 +65,8 @@ class ConvLayer:
         c, h, w = input_shape
         if c != self.filters[0].weights.shape[0]:
             raise ValueError('Input depth mismatch')
+        if self.padding == 'same':
+            return self.out_channels, (h + self.sh - 1)//self.sh, (w + self.sw - 1)//self.sw
         if h < self.kh or w < self.kw:
             raise ValueError(f'Kernel {(self.kh, self.kw)} larger than input {(h, w)}')
         return self.out_channels, (h-self.kh)//self.sh+1, (w-self.kw)//self.sw+1
@@ -73,7 +79,14 @@ class ConvLayer:
         single = x.ndim == 3
         if single:
             x = x[None]
-        self.output_shape(x.shape)
+        output_shape = self.output_shape(x.shape)
+        crop = None
+        if self.padding == 'same':
+            ph = max((output_shape[2] - 1) * self.sh + self.kh - x.shape[2], 0)
+            pw = max((output_shape[3] - 1) * self.sw + self.kw - x.shape[3], 0)
+            top, left = ph // 2, pw // 2
+            crop = (top, left, x.shape[2], x.shape[3])
+            x = xp.pad(x, ((0, 0), (0, 0), (top, ph-top), (left, pw-left)))
         patches = xp.lib.stride_tricks.sliding_window_view(x, (self.kh, self.kw), axis=(2, 3))
         patches = patches[:, :, ::self.sh, ::self.sw]
         if xp is np:
@@ -86,6 +99,7 @@ class ConvLayer:
         z += self.biases[None, :, None, None]
         self.single_input = single
         self.last_input, self.last_z, self.last_patches = (x, z, patches) if cache else (None, None, None)
+        self.last_crop = crop if cache else None
         result = self._activate(z, xp)
         return result[0] if single else result
 
@@ -126,6 +140,9 @@ class ConvLayer:
                     contribution = patch_gradient[:, :, :, :, a, b].transpose(0, 3, 1, 2)
                 dx[:, :, a:a+self.sh*delta.shape[2]:self.sh,
                    b:b+self.sw*delta.shape[3]:self.sw] += contribution
+        if self.last_crop is not None:
+            top, left, h, w = self.last_crop
+            dx = dx[:, :, top:top+h, left:left+w]
         return dx[0] if self.single_input else dx
 
     def zero_grad(self):

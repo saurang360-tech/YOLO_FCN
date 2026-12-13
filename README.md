@@ -246,6 +246,20 @@ Run any script with `--help` to see its options in the terminal.
 
 Copy `model_config.json`, edit it, and pass it to a fresh run with
 `--config PATH`. Use `--dry-run` to check the resulting shape first.
+`model_config_6layer.json` is a deeper 6-convolution experiment that keeps
+the same 128-pixel input and 14×14 output grid. It must start from fresh
+weights because the old checkpoints have a different architecture:
+
+```bash
+python trainer.py --device cuda --config model_config_6layer.json --dry-run
+python trainer.py --device cuda --config model_config_6layer.json \
+  --dataset VOCdevkit --epochs 100 --output runs/voc_6layer
+```
+
+`model_config_8layer_224.json` is an 8-stage experiment with 224×224 input,
+three 2×2 max-pools, parallel 2×2 and 3×3 filters in the first seven stages,
+and a 28×28 detection grid. Start it from fresh weights and reduce batch size
+to fit GPU memory. Check it with `--dry-run` before training.
 
 | Field | Meaning |
 | --- | --- |
@@ -253,11 +267,12 @@ Copy `model_config.json`, edit it, and pass it to a fresh run with
 | `grid_size` | Expected width and height of the square output grid. The architecture must produce this size. |
 | `num_classes` | Class channels. The bundled dataset and viewers use the 20 VOC classes in the order defined in `vocDataset.py`. |
 | `architecture` | Ordered list of convolution stages, each with `filter_groups`, an `activation`, and optional `pool`. |
-| `filter_groups` | Each group sets `count`, `kernel`, and optional `stride` (default `1`). All groups in one stage share kernel dimensions and stride. |
+| `filter_groups` | Each group sets `count`, `kernel`, and optional `stride` (default `1`). Groups with different kernels run as parallel branches and must produce the same spatial size. |
 | `pool` | `null` or an object with `kernel` and optional `stride`. Pool stride defaults to its kernel size. |
+| `padding` | `valid` (default) or `same` for convolutions that preserve spatial size when stride is 1. |
 
 Kernel sizes and strides accept a single integer or a pair in height, width
-order. Convolution uses valid padding. The final stage needs
+order. The final stage needs
 `5 + num_classes` filters, a linear activation, and `pool: null`.
 Each output cell holds one objectness logit, four raw box values, and the
 class logits. Box centers are offsets relative to the cell. Width and

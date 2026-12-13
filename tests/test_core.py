@@ -85,7 +85,45 @@ def test_grid_size_is_explicit_and_validated():
     assert net.output_shape==(25,6,6)
 
 
-def test_nonzero_padding_rejected():
-    arch=[{'filter_groups':[{'count':1,'kernel':3}], 'padding':'same'}]
-    with pytest.raises(NotImplementedError):
+def test_same_padding_preserves_shape_and_gradient():
+    rng = np.random.default_rng(12)
+    layer = ConvLayer(1, [{'count': 1, 'kernel': 3}], 'linear', rng, padding='same')
+    x = rng.normal(size=(1, 4, 4)).astype(np.float32)
+    upstream = rng.normal(size=(1, 4, 4)).astype(np.float32)
+    assert layer.output_shape(x.shape) == (1, 4, 4)
+    assert layer.forward(x).shape == upstream.shape
+    dx = layer.backward(upstream)
+    eps = 1e-3
+    for idx in ((0, 0, 0), (0, 2, 2), (0, 3, 3)):
+        plus, minus = x.copy(), x.copy()
+        plus[idx] += eps
+        minus[idx] -= eps
+        numerical = ((layer.forward(plus) * upstream).sum() -
+                     (layer.forward(minus) * upstream).sum()) / (2 * eps)
+        assert np.isclose(dx[idx], numerical, atol=3e-3, rtol=3e-3)
+
+
+def test_unknown_padding_rejected():
+    arch=[{'filter_groups':[{'count':1,'kernel':3}], 'padding':'full'}]
+    with pytest.raises(ValueError, match='padding'):
         LayerStack((3,8,8),arch)
+
+
+def test_parallel_2x2_and_3x3_filters_backward():
+    arch = [{'filter_groups': [{'count': 2, 'kernel': 2},
+                              {'count': 3, 'kernel': 3}],
+             'padding': 'same', 'activation': 'linear'}]
+    net = LayerStack((1, 4, 4), arch, grid_size=4)
+    x = np.random.default_rng(2).normal(size=(1, 4, 4)).astype(np.float32)
+    upstream = np.random.default_rng(3).normal(size=net.output_shape).astype(np.float32)
+    assert net.forward(x).shape == (5, 4, 4)
+    dx = net.backward(upstream)
+    assert dx.shape == x.shape
+    eps = 1e-3
+    for idx in ((0, 0, 0), (0, 2, 2)):
+        plus, minus = x.copy(), x.copy()
+        plus[idx] += eps
+        minus[idx] -= eps
+        numerical = ((net.forward(plus) * upstream).sum() -
+                     (net.forward(minus) * upstream).sum()) / (2 * eps)
+        assert np.isclose(dx[idx], numerical, atol=3e-3, rtol=3e-3)

@@ -6,6 +6,7 @@ import numpy as np
 from array_backend import array_module
 from convLayer import ConvLayer
 from maxPoolLayer import MaxPoolLayer
+from mixedConvLayer import MixedConvLayer
 
 
 class LayerStack:
@@ -17,10 +18,15 @@ class LayerStack:
         rng = np.random.default_rng(rng_seed)
         shape = self.input_shape
         for config in architecture:
-            if config.get('padding', 'valid') not in ('valid', None, 0):
-                raise NotImplementedError('Padding support will be added later')
+            padding = config.get('padding', 'valid')
+            if padding in (None, 0):
+                padding = 'valid'
             groups = config['filter_groups']
-            conv = ConvLayer(shape[0], groups, config.get('activation', 'relu'), rng, xp=self.xp)
+            kernels = {(tuple(ConvLayer._pair(group['kernel'])),
+                        tuple(ConvLayer._pair(group.get('stride', 1)))) for group in groups}
+            layer_type = MixedConvLayer if len(kernels) > 1 else ConvLayer
+            conv = layer_type(shape[0], groups, config.get('activation', 'relu'), rng,
+                              xp=self.xp, padding=padding)
             shape = conv.output_shape(shape)
             self.layers.append(conv)
             pool_config = config.get('pool')
@@ -31,7 +37,7 @@ class LayerStack:
         self.output_shape = shape
         if grid_size is not None and shape[1:] != (grid_size, grid_size):
             raise ValueError(f'Configured grid_size={grid_size}, but architecture gives '
-                             f'{shape[1:]} (valid convolution, no padding).')
+                             f'{shape[1:]}.')
 
     def forward(self, x, *, cache=True):
         x = self.xp.asarray(x, dtype=np.float32)
