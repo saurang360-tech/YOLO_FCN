@@ -9,9 +9,19 @@ Updated 2026-12-13. This log records measured results separately from ideas for 
 | Original 4-convolution baseline, official VOC split | 128×128 → 14×14 | 25,209 | 600 epochs; best checkpoint at epoch 381 | Unavailable: old CSV and checkpoint were cleared | Unavailable |
 | Same 4-convolution network, seeded 60/40 split, batched CUDA | 128×128 → 14×14 | 25,209 | 1,300 epochs; 6,924 train / 4,616 validation images | **3.23604 at epoch 965**; 3.30615 at epoch 1,300 | **33.5% at epoch 1,300** among the reviewed records; the true run-wide maximum is unavailable after CSV cleanup |
 | 6-convolution network, `model_config_6layer.json` | 128×128 → 14×14 | 221,161 | Only a 25-train / 25-validation image smoke test; no full run | 4.15742 on that tiny smoke validation subset; **not comparable** | Not recorded |
-| 8-stage parallel-kernel network, `model_config_8layer_224.json` | 224×224 → 28×28 | 410,281 | 1,700-epoch run started manually with batch size 8; still running when this log was written | Pending first full validation | Pending |
+| 8-stage parallel-kernel network, `model_config_8layer_224.json` | 224×224 → 28×28 | 410,281 | 1,700-epoch run, batch size 8; analyzed through epoch 350 while still running | **2.92269 at epoch 50**; 8.12898 at epoch 350 | **39.96% at epoch 45** through epoch 350; 32.54% at epoch 350 |
 
 For the 60/40 run, validation class accuracy at the lowest-loss checkpoint (epoch 965) was approximately **33.0%**. At epoch 1,300, train loss was 2.844 versus validation loss 3.306, and validation class accuracy was 33.5%. The continued train-loss improvement while validation loss rose after epoch 965 is evidence of overfitting. The best checkpoint is the useful one, not the last checkpoint.
+
+## Eight-stage run: result through epoch 350
+
+![Training and validation loss and class error through epoch 350](docs/plots/voc_8layer_224_through_epoch_350.png)
+
+The 8-stage run's lowest **validation total loss** so far was **2.92269 at epoch 50**. From epoch 50 to 350, training loss fell **2.526 → 0.090**, while validation loss rose **2.923 → 8.129**. Training class error fell **58.4% → 0.08%** over that interval, but validation class error moved **60.8% → 67.5%**. Validation classification loss accounts for most of the increase (**2.064 → 6.556**); validation box loss also worsened (**0.168 → 0.311**). The lowest recorded validation class error was **60.04% at epoch 45**, equivalent to **39.96% class accuracy**. The snapshot uses all 70 validations through epoch 350, with validation every five epochs.
+
+This widening train/validation gap is **strong evidence of overfitting**: the network is fitting its training examples increasingly well without generalizing to held-out images. The loss curve alone cannot prove the exact cause. The current pipeline shuffles images but does not apply image augmentation, and the larger model has more capacity; both make memorization plausible. The run was still active when this snapshot was taken. Its `best.npz` should remain the epoch-50 lowest-loss checkpoint; `latest.npz` represents much worse validation performance. Continuing the same 1,700-epoch schedule at the same settings is unlikely to improve held-out loss unless the trend reverses.
+
+The 8-stage run's peak grid-cell class accuracy is higher than the reviewed 4-layer result, but the models use different grids and have no measured detection mAP/IoU. Therefore this does **not** establish that the new detector is better. Before another long run, evaluate boxes on a fixed holdout, then test box-preserving augmentation, regularization, and a learning-rate schedule; compare their best validation checkpoints rather than final epochs.
 
 ## What we changed, and why
 
