@@ -28,6 +28,7 @@ import time
 
 import numpy as np
 
+from augmentation import augment_sample, validate_augmentation
 from array_backend import to_numpy
 from detectionLoss import DetectionLoss
 from layerStack import LayerStack
@@ -61,6 +62,7 @@ def summarize_metrics(sums, count):
 
 
 def validate_config(config):
+    validate_augmentation(config.get("augmentation"))
     shape = config["input_shape"]
     if len(shape) != 3 or shape[0] != 3 or any(not isinstance(n, int) or n <= 0 for n in shape):
         raise ValueError("input_shape must be [3, height, width] with positive integers")
@@ -271,7 +273,8 @@ def load_batches(dataset, indices, batch_size, prefetch_batches):
 def train_epoch(model, ds, loss_fn, *, epoch, seed, limit, fixed_subset,
                 learning_rate, batch_size, started, planned_last_epoch, log_every,
                 checkpoint_every, checkpoint_seconds, checkpoint_callback,
-                prefetch_batches=0, resume_progress=None, progress_callback=None):
+                prefetch_batches=0, resume_progress=None, progress_callback=None,
+                augmentation=None):
     indices = sample_indices(len(ds), limit, seed, epoch, fixed_subset)
     total = len(indices)
     if resume_progress:
@@ -290,6 +293,10 @@ def train_epoch(model, ds, loss_fn, *, epoch, seed, limit, fixed_subset,
     save_at = phase_start
     last_saved = seen
     for samples in load_batches(ds, indices[seen:], batch_size, prefetch_batches):
+        if augmentation:
+            samples = [augment_sample(sample, augmentation,
+                                      np.random.default_rng(np.random.SeedSequence([seed, epoch, seen + offset])))
+                       for offset, sample in enumerate(samples)]
         model.zero_grad()
         images = np.stack([sample["image"] for sample in samples])
         predictions = model.forward(images)
@@ -510,7 +517,8 @@ def main(argv=None):
           f"prefetch={args.prefetch_batches} batches; disk cache={'off' if args.no_disk_cache else 'on'}; "
           f"checkpoint every {args.checkpoint_every} images / {args.checkpoint_seconds}s "
           f"(at completed batches); "
-          f"validation={'on' if val else 'off'}",flush=True)
+          f"validation={'on' if val else 'off'}; "
+          f"augmentation={config.get('augmentation') or 'off'}",flush=True)
     epoch = progress["epoch"] if progress else completed+1
     stop_epoch = completed+args.epochs
     last_progress=progress
@@ -524,7 +532,8 @@ def main(argv=None):
                                   log_every=args.log_every,checkpoint_every=args.checkpoint_every,
                                   checkpoint_seconds=args.checkpoint_seconds,
                                   checkpoint_callback=checkpoint,resume_progress=last_progress,
-                                  progress_callback=log_progress,prefetch_batches=args.prefetch_batches)
+                                  progress_callback=log_progress,prefetch_batches=args.prefetch_batches,
+                                  augmentation=config.get("augmentation"))
             last_progress=None
             append_metrics(args.output/"metrics.csv",epoch,"train",metrics)
             print(f"[EPOCH] {epoch} training mean loss={metrics['total']:.5f}",flush=True)

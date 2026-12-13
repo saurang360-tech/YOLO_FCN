@@ -105,18 +105,25 @@ hard-linked where possible, so the combined set does not duplicate their data.
 Delete the downloaded tar after the builder succeeds. The dataset is ignored by
 Git and can be rebuilt on another computer with the same commands.
 
-For a new six-layer baseline on this dataset, use a new output directory and
+For a new six-layer run on this dataset, use a new output directory and
 specify the split explicitly; the historical runs used a different dataset and
 their losses should not be compared directly:
 
 ```bash
 python trainer.py --device cuda --config model_config_6layer.json \
   --dataset VOCdevkit/VOC0712 --train-fraction 0.9 --batch-size 8 \
-  --epochs 100 --output runs/voc0712_6layer_baseline
+  --epochs 100 --output runs/voc0712_6layer_aug
 ```
 
 The 10% holdout is selected reproducibly using `--seed`. See
 [`TRAINING_IMPROVEMENTS.md`](TRAINING_IMPROVEMENTS.md) for what to test next and why.
+The six-layer config now enables box-aware training augmentation: a 50% chance
+of a horizontal flip, plus up to 15% brightness and contrast variation and 10%
+saturation variation. Flipped bounding boxes move with the image; validation
+images are never augmented. The transform is reproducible from the run seed,
+epoch, and image position, including after an in-epoch checkpoint resume.
+Remove the `augmentation` object from a copied config to run a no-augmentation
+comparison. Rotations and crops are not enabled.
 
 ## NVIDIA CUDA on Fedora
 
@@ -282,13 +289,15 @@ Run any script with `--help` to see its options in the terminal.
 Copy `model_config.json`, edit it, and pass it to a fresh run with
 `--config PATH`. Use `--dry-run` to check the resulting shape first.
 `model_config_6layer.json` is a deeper 6-convolution experiment that keeps
-the same 128-pixel input and 14×14 output grid. It must start from fresh
-weights because the old checkpoints have a different architecture:
+the same 128-pixel input and 14×14 output grid and enables training-only
+augmentation. It must start from fresh weights because the old checkpoints
+have a different architecture:
 
 ```bash
 python trainer.py --device cuda --config model_config_6layer.json --dry-run
 python trainer.py --device cuda --config model_config_6layer.json \
-  --dataset VOCdevkit --epochs 100 --output runs/voc_6layer
+  --dataset VOCdevkit/VOC0712 --train-fraction 0.9 --batch-size 8 \
+  --epochs 100 --output runs/voc0712_6layer_aug
 ```
 
 `model_config_8layer_224.json` is an 8-stage experiment with 224×224 input,
@@ -305,6 +314,7 @@ to fit GPU memory. Check it with `--dry-run` before training.
 | `filter_groups` | Each group sets `count`, `kernel`, and optional `stride` (default `1`). Groups with different kernels run as parallel branches and must produce the same spatial size. |
 | `pool` | `null` or an object with `kernel` and optional `stride`. Pool stride defaults to its kernel size. |
 | `padding` | `valid` (default) or `same` for convolutions that preserve spatial size when stride is 1. |
+| `augmentation` | Optional training-only horizontal flip probability and brightness, contrast, and saturation jitter amounts in `[0,1]`. Omit to disable. |
 
 Kernel sizes and strides accept a single integer or a pair in height, width
 order. The final stage needs
