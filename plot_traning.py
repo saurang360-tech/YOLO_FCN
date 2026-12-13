@@ -21,6 +21,37 @@ def read_csv(path):
         return []
 
 
+def read_progress(path, max_points=4000):
+    """Read small logs normally; sample large logs without scanning every row."""
+    try:
+        size = path.stat().st_size
+    except OSError:
+        return []
+    if size <= 5_000_000:
+        return read_csv(path)
+    records = []
+    with path.open('rb') as handle:
+        header = next(csv.reader([handle.readline().decode('utf-8')]))
+        start = handle.tell()
+        if start >= size:
+            return []
+        for offset in range(max_points):
+            position = start + (size - start - 1) * offset // max(1, max_points - 1)
+            handle.seek(position)
+            if position > start:
+                handle.readline()  # Discard a possibly partial row.
+            line = handle.readline()
+            if not line:
+                continue
+            try:
+                values = next(csv.reader([line.decode('utf-8')]))
+            except (UnicodeDecodeError, csv.Error):
+                continue
+            if len(values) == len(header):
+                records.append(dict(zip(header, values)))
+    return records
+
+
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--output',type=Path,default=Path('runs/voc_cpu'))
@@ -39,12 +70,25 @@ def main():
     val_error_markers,=ax_error.plot([],[],'o',label='Validation class error (epoch end)')
     ax_error.legend()
     status=fig.text(.10,.025,'Waiting for progress.csv...',fontsize=9)
+    progress_cache = {'stamp': None, 'records': []}
+    metrics_cache = {'stamp': None, 'records': []}
+
+    def cached_rows(path, cache, reader):
+        try:
+            stat = path.stat()
+            stamp = (stat.st_size, stat.st_mtime_ns)
+        except OSError:
+            stamp = None
+        if stamp != cache['stamp']:
+            cache['records'] = reader(path)
+            cache['stamp'] = stamp
+        return cache['records']
 
     def update(_):
         points = []
         error_points = []
         epoch_end = {}
-        for record in read_csv(args.output / 'progress.csv'):
+        for record in cached_rows(args.output / 'progress.csv', progress_cache, read_progress):
             try:
                 minutes = float(record['elapsed_seconds']) / 60
                 loss = float(record['mean_loss'])
@@ -65,7 +109,7 @@ def main():
                 error_line.set_data(*zip(*error_points))
             validation_times, validation_losses = [], []
             validation_error_times, validation_errors = [], []
-            for record in read_csv(args.output / 'metrics.csv'):
+            for record in cached_rows(args.output / 'metrics.csv', metrics_cache, read_csv):
                 if record.get('phase') != 'val':
                     continue
                 try:
@@ -85,7 +129,7 @@ def main():
             ax.relim()
             ax.autoscale_view()
             status.set_text(
-                f"{len(points)} log points; latest epoch {latest_epoch} | "
+                f"{len(points)} plotted points; latest epoch {latest_epoch} | "
                 + ("Class error unavailable in older log entries | " if not error_points else "")
                 + "refreshed every 3 seconds"
             )

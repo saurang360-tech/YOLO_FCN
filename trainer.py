@@ -371,7 +371,7 @@ def parse_args(argv=None):
                         help="START A NEW training run from existing checkpoint weights; reset epoch/progress")
 
     parser.add_argument("--no-validation", action="store_true")
-    parser.add_argument("--log-every", type=int, default=1, help="Progress frequency in images; 0 disables")
+    parser.add_argument("--log-every", type=int, default=100, help="Progress frequency in images; 0 disables")
     parser.add_argument("--checkpoint-every", type=int, default=25, help="Save every N images; 0 disables")
     parser.add_argument("--checkpoint-seconds", type=float, default=300., help="Checkpoint at least every N seconds between images; 0 disables")
     parser.add_argument("--cache-images", type=int, default=16, help="LRU sample cache size per split; 0 disables")
