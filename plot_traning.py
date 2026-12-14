@@ -9,6 +9,8 @@ from pathlib import Path
 
 import matplotlib.pyplot as plt
 from matplotlib.animation import FuncAnimation
+from rollback_training import epoch_coordinates, kept_epoch
+from experiment_config import ExperimentConfig
 
 
 def read_csv(path):
@@ -38,6 +40,7 @@ class ProgressTail:
         self.latest_epoch = None
         self.elapsed_offset = 0.0
         self.last_elapsed = None
+        self.max_images = 1
 
     def read(self, path):
         try:
@@ -75,6 +78,8 @@ class ProgressTail:
                     epoch = int(record['epoch'])
                     loss = float(record['mean_loss'])
                     error = float(record['class_error_pct']) if record.get('class_error_pct') else None
+                    seen = int(record['image'])
+                    total = int(record.get('total_images') or 0)
                 except (UnicodeDecodeError, csv.Error, KeyError, ValueError):
                     continue
                 if self.last_elapsed is not None and elapsed + self.elapsed_offset < self.last_elapsed:
@@ -83,7 +88,8 @@ class ProgressTail:
                 display_elapsed = elapsed + self.elapsed_offset
                 self.last_elapsed = display_elapsed
                 minutes = display_elapsed / 60
-                self.points.append((minutes, loss, error, epoch))
+                self.max_images = max(self.max_images, seen, total)
+                self.points.append((minutes, loss, error, epoch, seen, total))
                 self.epoch_end[epoch] = minutes
                 self.count += 1
                 self.latest_epoch = epoch
@@ -98,9 +104,9 @@ class ProgressTail:
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--output', type=Path, default=Path('runs/voc_cpu'),
+    parser.add_argument('--output', type=Path, default=ExperimentConfig.OUTPUT,
                         help='Training run directory containing progress.csv and metrics.csv')
-    parser.add_argument('--refresh-seconds', type=float, default=5,
+    parser.add_argument('--refresh-seconds', type=float, default=ExperimentConfig.PLOT_REFRESH_SECONDS,
                         help='Seconds between checks for new log rows (default: 5)')
     args = parser.parse_args()
     if not 0 < args.refresh_seconds <= 3600:
@@ -115,18 +121,22 @@ def main():
     pruned_line, = ax.plot([], [], color='red', alpha=.3, linewidth=1,
                            label='Discarded training attempt')
     live_line, = ax.plot([], [], color=line.get_color(), alpha=.65, linewidth=1)
-    val_markers, = ax.plot([], [], 'o', label='Validation loss (epoch end)')
+    val_markers, = ax.plot([], [], 'o', color='tab:green', label='Validation loss (epoch end)')
     pruned_val, = ax.plot([], [], 'o', color='red', alpha=.5, markersize=4,
                           label='Discarded validation')
+    selected_val, = ax.plot([], [], 'o', color='orange', markersize=6,
+                            label='Selected retry checkpoint', zorder=5)
     ax.legend()
-    ax_error.set_xlabel('Elapsed minutes')
+    ax_error.set_xlabel('Effective epoch (rewinds to selected checkpoint on rollback)')
     ax_error.set_ylabel('Wrong class (%)')
     ax_error.set_ylim(0, 100)
     error_line, = ax_error.plot([], [], label='Training class error')
     pruned_error_line, = ax_error.plot([], [], color='red', alpha=.3, linewidth=1)
     live_error_line, = ax_error.plot([], [], color=error_line.get_color(), alpha=.65, linewidth=1)
-    val_error_markers, = ax_error.plot([], [], 'o', label='Validation class error (epoch end)')
+    val_error_markers, = ax_error.plot([], [], 'o', color='tab:green', label='Validation class error (epoch end)')
     pruned_val_error, = ax_error.plot([], [], 'o', color='red', alpha=.5, markersize=4)
+    selected_val_error, = ax_error.plot([], [], 'o', color='orange', markersize=6,
+                                      label='Selected retry checkpoint', zorder=5)
     ax_error.legend()
     status = fig.text(.10, .025, 'Waiting for progress.csv...', fontsize=9)
     progress = ProgressTail()
@@ -160,14 +170,17 @@ def main():
         if not progress.points:
             return (line, pruned_line, live_line, val_markers, pruned_val,
                     error_line, pruned_error_line, live_error_line,
-                    val_error_markers, pruned_val_error, status)
+                    val_error_markers, pruned_val_error, selected_val, selected_val_error, status)
         pruned_epochs = set()
+        selected_epochs = set()
         for event in events:
             try:
                 pruned_epochs.update(range(int(event['start_epoch']), int(event['end_epoch']) + 1))
+                selected_epochs.add(int(event.get('selected_epoch') or event['best_epoch']))
             except (KeyError, ValueError):
                 continue
         compact_mode = events_path.is_file()
+        coordinates = epoch_coordinates(progress.latest_epoch, events)
         if compact_mode:
             train_rows = []
             completed_epochs = set()
@@ -176,12 +189,24 @@ def main():
                     continue
                 try:
                     epoch = int(record['epoch'])
-                    train_rows.append((progress.epoch_end[epoch], float(record['total']),
+                    train_rows.append((coordinates[epoch], float(record['total']),
                                        float(record['class_error_pct']) if record.get('class_error_pct') else None,
                                        epoch))
                     completed_epochs.add(epoch)
                 except (KeyError, ValueError):
                     continue
+            # Reconnect every new blue branch to its actual restored checkpoint.
+            by_epoch = {row[3]: row for row in train_rows}
+            roots = {int(event['trigger_epoch']) + 1:
+                     by_epoch.get(int(event.get('selected_epoch') or event['best_epoch']))
+                     for event in events}
+            anchored = []
+            for row in train_rows:
+                root = roots.get(row[3])
+                if root is not None:
+                    anchored.append(root)
+                anchored.append(row)
+            train_rows = anchored
             line.set_data([p[0] for p in train_rows],
                           [p[1] if p[3] not in pruned_epochs else float('nan') for p in train_rows])
             pruned_line.set_data([p[0] for p in train_rows],
@@ -194,44 +219,59 @@ def main():
                                         else float('nan') for p in train_rows])
             active = [p for p in progress.points
                       if p[3] == progress.latest_epoch and p[3] not in completed_epochs]
-            live_line.set_data([p[0] for p in active], [p[1] for p in active])
+            if active:
+                root_epoch = roots.get(progress.latest_epoch) or by_epoch.get(progress.latest_epoch - 1)
+                live_line.set_data(
+                    ([root_epoch[0]] if root_epoch else []) +
+                    [coordinates[p[3]] - 1 + p[4] / (p[5] or progress.max_images) for p in active],
+                    ([root_epoch[1]] if root_epoch else []) + [p[1] for p in active])
+            else:
+                live_line.set_data([], [])
             live_error = [p for p in active if p[2] is not None]
-            live_error_line.set_data([p[0] for p in live_error], [p[2] for p in live_error])
+            live_error_line.set_data(
+                [coordinates[p[3]] - 1 + p[4] / (p[5] or progress.max_images) for p in live_error],
+                [p[2] for p in live_error])
         else:
-            line.set_data([p[0] for p in progress.points], [p[1] for p in progress.points])
+            line.set_data([coordinates[p[3]] for p in progress.points], [p[1] for p in progress.points])
             error_points = [p for p in progress.points if p[2] is not None]
-            error_line.set_data([p[0] for p in error_points], [p[2] for p in error_points])
+            error_line.set_data([coordinates[p[3]] for p in error_points], [p[2] for p in error_points])
 
         validation = []
         validation_error = []
         discarded_validation = []
         discarded_error = []
+        selected_validation = []
+        selected_error = []
         for record in metrics:
             if record.get('phase') != 'val':
                 continue
             try:
                 epoch = int(record['epoch'])
-                minutes = progress.epoch_end[epoch]
-                target = discarded_validation if epoch in pruned_epochs else validation
-                target.append((minutes, float(record['total'])))
+                position = coordinates[epoch]
+                target = (discarded_validation if epoch in pruned_epochs else
+                          selected_validation if epoch in selected_epochs else validation)
+                target.append((position, float(record['total'])))
                 if record.get('class_error_pct'):
-                    error_target = discarded_error if epoch in pruned_epochs else validation_error
-                    error_target.append((minutes, float(record['class_error_pct'])))
+                    error_target = (discarded_error if epoch in pruned_epochs else
+                                    selected_error if epoch in selected_epochs else validation_error)
+                    error_target.append((position, float(record['class_error_pct'])))
             except (KeyError, ValueError):
                 continue
         for artist, pairs in ((val_markers, validation), (pruned_val, discarded_validation),
-                              (val_error_markers, validation_error), (pruned_val_error, discarded_error)):
+                              (val_error_markers, validation_error), (pruned_val_error, discarded_error),
+                              (selected_val, selected_validation), (selected_val_error, selected_error)):
             artist.set_data(*zip(*pairs)) if pairs else artist.set_data([], [])
         ax.relim()
         ax.autoscale_view()
         status.set_text(
             f'{progress.count} log points ({len(progress.points)} displayed); '
-            f'latest epoch {progress.latest_epoch} | {len(events)} rollbacks | '
+            f'effective epoch {kept_epoch(progress.latest_epoch, events)} '
+            f'(attempt {progress.latest_epoch}) | {len(events)} rollbacks | '
             f'refresh every {args.refresh_seconds:g}s'
         )
         return (line, pruned_line, live_line, val_markers, pruned_val,
                 error_line, pruned_error_line, live_error_line,
-                val_error_markers, pruned_val_error, status)
+                val_error_markers, pruned_val_error, selected_val, selected_val_error, status)
 
     animation = FuncAnimation(fig, update, interval=int(args.refresh_seconds * 1000),
                               blit=False, cache_frame_data=False)
