@@ -31,6 +31,7 @@ class ExperimentConfig:
     SEED = 42
     FIXED_SUBSET = False
     ENABLE_VALIDATION = True
+    ENABLE_DETECTION_METRICS = True  # Report VOC mAP alongside validation loss.
     VALIDATE_EVERY_EPOCHS = 5
     ENABLE_AUGMENTATION = True
     AUGMENTATION = {'horizontal_flip_prob': .5, 'rotation_prob': .5,

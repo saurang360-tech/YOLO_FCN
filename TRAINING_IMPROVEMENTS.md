@@ -4,7 +4,7 @@ The eight-stage run overfit: its best validation loss was at epoch 50, then trai
 
 | Priority | Improvement | Purpose and what to check |
 | --- | --- | --- |
-| 1 | Add VOC detection mAP at IoU 0.5, per-class AP, and box IoU | Measure whether predicted **boxes and classes together** are correct. Current class error ignores box quality. Select checkpoints by held-out detection quality, not only training loss. |
+| 1 | Evaluate VOC mAP@0.5 and per-class AP on the validation holdout | Implemented in validation. Use the scores to compare checkpoints. Standalone box IoU summaries remain a follow-up. |
 | 2 | Train on the combined VOC2007+VOC2012 **trainval** photos with a fixed, smaller validation fraction (for example 10%) | Give the model more distinct labeled scenes while keeping a reproducible holdout. The old 60/40 split used only 6,924 of 11,540 VOC2012 images for training. Do not mix any validation images or their masks into training. |
 | 3 | **Implemented for the six-layer config:** box-aware horizontal flips, 90°/180°/270° rotations, and mild brightness/contrast/saturation changes. Test crops/scaling separately later. | Increase variation without inventing labels; transformed boxes move with their images. This directly tests whether limited visual diversity caused memorization. Keep validation images unaugmented. |
 | 4 | **Implemented:** after five validation misses, restore the best weights and retry with newly shuffled batches; optionally reduce the learning rate. | Test whether returning to the best checkpoint can find a better path while preserving it. This is a controlled experiment, not a proven fix for VOC detection; compare held-out quality against the current run. |
