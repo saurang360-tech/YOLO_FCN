@@ -50,6 +50,10 @@ def test_rollback_noise_anneals_and_changes_zero_bias_without_touching_source():
     second = state.rolled_back(3)
     assert second["noise_strength"] == .025
     assert np.isclose(second["learning_rate_after"], .0064)
+    for epoch in range(4, 40):
+        state.rolled_back(epoch)
+    assert state.learning_rate == state.min_learning_rate
+    assert state.noise_strength == state.min_noise_strength
     assert RollbackState(**state.to_dict()).to_dict() == state.to_dict()
 
     f = Filter(3, rng=np.random.default_rng(5))

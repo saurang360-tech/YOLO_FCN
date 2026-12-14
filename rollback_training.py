@@ -13,6 +13,7 @@ EVENT_FIELDS = ("trigger_epoch", "best_epoch", "start_epoch", "end_epoch",
 class RollbackState:
     def __init__(self, *, learning_rate, patience=5, lr_factor=1.0, max_rollbacks=0,
                  noise_strength=0.05, noise_factor=0.8,
+                 min_learning_rate=1.e-5, min_noise_strength=0.001,
                  best_val=None, best_epoch=None, misses=0, rollbacks=0,
                  branch_start=1, events=None):
         self.learning_rate = float(learning_rate)
@@ -21,6 +22,8 @@ class RollbackState:
         self.max_rollbacks = int(max_rollbacks)
         self.noise_strength = float(noise_strength)
         self.noise_factor = float(noise_factor)
+        self.min_learning_rate = float(min_learning_rate)
+        self.min_noise_strength = float(min_noise_strength)
         self.best_val = best_val
         self.best_epoch = best_epoch
         self.misses = int(misses)
@@ -31,7 +34,7 @@ class RollbackState:
     def to_dict(self):
         return {name: getattr(self, name) for name in (
             "learning_rate", "patience", "lr_factor", "max_rollbacks",
-            "noise_strength", "noise_factor",
+            "noise_strength", "noise_factor", "min_learning_rate", "min_noise_strength",
             "best_val", "best_epoch", "misses", "rollbacks", "branch_start", "events")}
 
     def improved(self, epoch, value):
@@ -52,8 +55,10 @@ class RollbackState:
     def rolled_back(self, epoch):
         before = self.learning_rate
         noise_strength = self.noise_strength
-        self.learning_rate *= self.lr_factor
-        self.noise_strength *= self.noise_factor
+        self.learning_rate = max(min(self.learning_rate, self.min_learning_rate),
+                                 self.learning_rate * self.lr_factor)
+        self.noise_strength = max(min(self.noise_strength, self.min_noise_strength),
+                                  self.noise_strength * self.noise_factor)
         event = {
             "trigger_epoch": int(epoch), "best_epoch": self.best_epoch,
             "start_epoch": self.branch_start, "end_epoch": int(epoch),

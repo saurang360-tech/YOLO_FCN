@@ -121,7 +121,8 @@ On new trainer launches, five consecutive validation checks without a new
 lowest loss restore the best weights. The restored model receives up to 5%
 random relative perturbation to its weights and biases, then trains on newly
 shuffled batches. After each rollback, the learning rate and perturbation
-strength are multiplied by 0.8, so later retries are gentler. The saved
+strength are multiplied by 0.8, so later retries are gentler. The learning
+rate and noise strength stop shrinking at 0.00001 and 0.001. The saved
 `best.npz` is never perturbed. New runs also use weight decay of 0.0001 on
 weights during updates (biases are excluded). Set `--rollback-noise 0` or
 `--weight-decay 0` to disable either experiment; use
@@ -185,6 +186,8 @@ compatible driver and wheel versions.
 | `--rollback-noise FRACTION` | `0.05` | Largest relative weight/bias change after restoring the best checkpoint. |
 | `--rollback-noise-factor F` | `0.8` | Multiplier for noise strength after each rollback. |
 | `--rollback-lr-factor F` | `0.8` | Multiplier for learning rate after each rollback. |
+| `--rollback-min-lr RATE` | `0.00001` | Lower limit for learning rate after repeated rollbacks. |
+| `--rollback-min-noise FRACTION` | `0.001` | Lower limit for perturbation after repeated rollbacks. |
 | `--seed N` | `42` | Weight initialization and training order for a fresh model. |
 | `--output PATH` | `runs/voc_cpu` | Directory for checkpoints and CSV logs. |
 | `--resume PATH` | None | Continue from the epoch or image position in a checkpoint. |

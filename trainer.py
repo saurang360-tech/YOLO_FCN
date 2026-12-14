@@ -387,6 +387,10 @@ def parse_args(argv=None):
                         help="Maximum relative weight perturbation after rollback; default 0.05")
     parser.add_argument("--rollback-noise-factor", type=float, default=None,
                         help="Multiply perturbation strength after each rollback; default 0.8")
+    parser.add_argument("--rollback-min-lr", type=float, default=None,
+                        help="Lower limit on rollback learning-rate decay; default 0.00001")
+    parser.add_argument("--rollback-min-noise", type=float, default=None,
+                        help="Lower limit on rollback noise strength; default 0.001")
     parser.add_argument("--rollback-max", type=int, default=None,
                         help="Maximum rollbacks; default 0 allows rollbacks until epoch budget ends")
     parser.add_argument("--seed", type=int, default=42)
@@ -430,6 +434,10 @@ def main(argv=None):
     if args.rollback_noise_factor is not None and (not np.isfinite(args.rollback_noise_factor)
                                                    or not 0 < args.rollback_noise_factor <= 1):
         raise ValueError("Rollback noise factor must be in (0, 1]")
+    if args.rollback_min_lr is not None and (not np.isfinite(args.rollback_min_lr) or args.rollback_min_lr < 0):
+        raise ValueError("Minimum rollback learning rate must be finite and nonnegative")
+    if args.rollback_min_noise is not None and (not np.isfinite(args.rollback_min_noise) or args.rollback_min_noise < 0):
+        raise ValueError("Minimum rollback noise must be finite and nonnegative")
     if args.resume and args.init_weights:
         raise ValueError("Choose either --resume (continue run) OR --init-weights (new run)")
     if args.resume and args.config:
@@ -497,6 +505,10 @@ def main(argv=None):
             state.noise_strength = args.rollback_noise
         if args.rollback_noise_factor is not None:
             state.noise_factor = args.rollback_noise_factor
+        if args.rollback_min_lr is not None:
+            state.min_learning_rate = args.rollback_min_lr
+        if args.rollback_min_noise is not None:
+            state.min_noise_strength = args.rollback_min_noise
     else:
         best_epoch = None
         best_path = args.output / "best.npz"
@@ -514,6 +526,8 @@ def main(argv=None):
             max_rollbacks=0 if args.rollback_max is None else args.rollback_max,
             noise_strength=0.05 if args.rollback_noise is None else args.rollback_noise,
             noise_factor=0.8 if args.rollback_noise_factor is None else args.rollback_noise_factor,
+            min_learning_rate=1.e-5 if args.rollback_min_lr is None else args.rollback_min_lr,
+            min_noise_strength=0.001 if args.rollback_min_noise is None else args.rollback_min_noise,
             best_val=best_val, best_epoch=best_epoch,
             branch_start=(best_epoch + 1 if best_epoch is not None else completed + 1))
     if args.resume and state.best_val is not None and not (args.output / "best.npz").is_file():
