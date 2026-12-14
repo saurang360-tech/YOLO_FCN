@@ -4,14 +4,21 @@ Updated 2026-12-13. This log records measured results separately from ideas for 
 
 **Metric warning:** “Class accuracy” below is `100 − class_error_pct` on ground-truth objects assigned to grid cells. It does **not** measure whether a predicted box has the right position, size, or confidence. Detection mAP and box IoU have not been measured for any run, so there is no defensible detection-accuracy comparison yet. Total loss is also affected by the architecture and grid and should only be compared within a run.
 
-| Network | Input → grid | Parameters | Training evidence | Best/last validation loss | Highest recorded validation class accuracy |
+| Network | Input → grid | Parameters | Training evidence | Best/last validation loss | Recorded validation class accuracy |
 | --- | --- | ---: | --- | --- | --- |
 | Original 4-convolution baseline, official VOC split | 128×128 → 14×14 | 25,209 | 600 epochs; best checkpoint at epoch 381 | Unavailable: old CSV and checkpoint were cleared | Unavailable |
 | Same 4-convolution network, seeded 60/40 split, batched CUDA | 128×128 → 14×14 | 25,209 | 1,300 epochs; 6,924 train / 4,616 validation images | **3.23604 at epoch 965**; 3.30615 at epoch 1,300 | **33.5% at epoch 1,300** among the reviewed records; the true run-wide maximum is unavailable after CSV cleanup |
-| 6-convolution network, `model_config_6layer.json` | 128×128 → 14×14 | 221,161 | Only a 25-train / 25-validation image smoke test; no full run | 4.15742 on that tiny smoke validation subset; **not comparable** | Not recorded |
+| 6-convolution network, `model_config_6layer.json`, combined VOC07+12 | 128×128 → 14×14 | 221,161 | 14,893 train / 1,655 validation images, batch 8; reviewed through epoch 320 | **2.45911 at epoch 265**; 2.48144 at epoch 320 | **47.73% at the best-loss checkpoint**; run-wide maximum not calculated |
+| Same six-layer network, alternating box-free / joint training from the epoch-265 best weights | 128×128 → 14×14 | 221,161 | 40 more epochs; two objectness+class epochs then two joint epochs per cycle; nine full-loss validations | **2.47978 at experiment epoch 20**; 2.53567 at epoch 40 | **46.04% at the best-loss checkpoint** |
 | 8-stage parallel-kernel network, `model_config_8layer_224.json` | 224×224 → 28×28 | 410,281 | 1,700-epoch run, batch size 8; analyzed through epoch 350 while still running | **2.92269 at epoch 50**; 8.12898 at epoch 350 | **39.96% at epoch 45** through epoch 350; 32.54% at epoch 350 |
 
 For the 60/40 run, validation class accuracy at the lowest-loss checkpoint (epoch 965) was approximately **33.0%**. At epoch 1,300, train loss was 2.844 versus validation loss 3.306, and validation class accuracy was 33.5%. The continued train-loss improvement while validation loss rose after epoch 965 is evidence of overfitting. The best checkpoint is the useful one, not the last checkpoint.
+
+## Six-layer combined-VOC and two-stage result
+
+The six-layer combined-VOC run reached its best validation loss of **2.45911 at epoch 265**. By epoch 320, its training loss had fallen from **2.38847 to 2.29962**, while validation loss was **2.48144**. The train/validation gap widened from **0.07064 to 0.18182**, with no new best across 11 validation checks. The run was stopped and its local `runs/voc0712_6layer_aug_rot/best.npz` retained; its other run files were deleted to recover space.
+
+The two-stage experiment copied those epoch-265 weights and used the same 14,893/1,655 image split. It alternated two epochs with box loss disabled and two epochs of joint loss, for 40 epochs total. Validation always used the full loss and ran at epochs 8, 12, …, 40. Its best **2.47978** at experiment epoch 20 was worse than the source checkpoint's **2.45911**; epoch 40 reached **2.53567** while full training loss was **2.33311**. Thus this alternating schedule did not improve validation performance and also overfit. The experimental trainer and its ignored run files were removed. This result does not test a one-time class pretraining phase followed by uninterrupted joint fine-tuning.
 
 ## Eight-stage run: result through epoch 350
 

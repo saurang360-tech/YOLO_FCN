@@ -135,45 +135,6 @@ epoch, and image position, including after an in-epoch checkpoint resume.
 Remove the `augmentation` object from a copied config to run a no-augmentation
 comparison. Crops are not enabled. Quarter-turn rotations require square inputs.
 
-### Experimental two-stage training
-
-`train_two_stage.py` is a separate trainer. With `--two-stage`, it trains
-objectness and grid-cell classes for two epochs, then trains objectness,
-classes, and boxes together for two epochs. It repeats that cycle. The
-first validation runs only after **two full cycles** (epoch 8 by default),
-then after each complete cycle (epochs 12, 16, etc.). Validation always uses
-the full detection loss. The default run has 12 total epochs, with
-`--stage-epochs N` and `--epochs N` controlling phase length and total length;
-the total must contain at least two whole cycles. Without `--two-stage`,
-the file runs ordinary joint training for comparison. Its checkpoints and
-logs have the same format as the main trainer, but it has no rollback policy.
-The phase's optimization loss omits boxes during grid/class epochs. Use the
-experiment-specific plot below for a consistent **full detection loss** in
-both phases; it reconstructs completed epoch means from the logged components
-and the active epoch mean from checkpoint sums. Validation uses that same full
-loss, with its first point at epoch 8.
-
-To start a **new** experiment from a saved checkpoint, use a fresh output
-directory. This command is an example; it does not affect an existing run:
-
-```bash
-python train_two_stage.py --two-stage \
-  --init-weights runs/voc0712_6layer_aug_rot/best.npz \
-  --dataset VOCdevkit/VOC0712 --output runs/two_stage_experiment
-```
-
-Open its independent live plot with:
-
-```bash
-python plot_two_stage.py --output runs/two_stage_experiment
-```
-
-To resume this experiment after interruption, use
-`python train_two_stage.py --resume runs/two_stage_experiment/latest.npz
---output runs/two_stage_experiment`. The mode, stage length, and total epoch
-target are read from its checkpoint. Image order changes each epoch; an
-in-epoch resume reproduces that epoch's order and position.
-
 ## NVIDIA CUDA on Fedora
 
 Run `nvidia-smi` to check the GPU and driver. Install the CuPy wheel that
