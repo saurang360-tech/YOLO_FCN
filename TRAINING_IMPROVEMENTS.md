@@ -1,5 +1,29 @@
 # Detector training improvements
 
+## CUDA mAP handoff
+
+**Status:** VOC mAP@0.5 and per-class AP are implemented. With
+`--device cuda`, the model runs inference on the GPU and validation copies
+the raw predictions to NumPy for decoding, matching, and AP.
+
+- [ ] Profile a fixed validation subset from the same checkpoint on CPU and
+  CUDA. Record validation time and peak GPU memory before making changes.
+- [ ] Add a CuPy evaluation path in `cuda_detection_metrics.py` and select it
+  from `trainer.py` when using CUDA. Keep the NumPy evaluator as the CPU
+  reference and keep CuPy optional.
+- [ ] Reuse the box and confidence conventions from `prediction_decoding.py`.
+  Decode boxes and compute same-class IoU on the GPU in bounded batches.
+  Transfer compact confidence and match results if global AP ranking stays
+  on the CPU.
+- [ ] Match the NumPy results for confidence ties, duplicate detections,
+  difficult annotations, IoU exactly 0.5, and classes without eligible
+  ground truth. Keep the current pre-NMS scoring and CSV columns.
+- [ ] Add CPU/CUDA parity tests and run them on an NVIDIA system. Compare
+  mAP, per-class AP, validation time, and peak GPU memory using the same
+  checkpoint and validation images.
+
+## Experiment priorities
+
 The eight-stage run overfit: its best validation loss was at epoch 50, then training loss continued down while validation loss rose. The next experiments should use the six-layer model, a fixed held-out split, and one change at a time. A lower training loss alone is not a success criterion.
 
 | Priority | Improvement | Purpose and what to check |
