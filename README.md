@@ -28,6 +28,15 @@ the backend without requiring the project owner to understand kernel internals.
 The first GPU call builds cuDNN plans and compiles pooling kernels, so it may
 be slower than later calls.
 
+The human-readable NumPy CPU code remains available in `convLayer.py`,
+`maxPoolLayer.py`, and `activation.py`. Its existing calculation statements
+are unchanged; CUDA dispatch selects the separate acceleration code only when
+using `--device cuda`. CPU execution requires no GPU packages. Select it with:
+
+```bash
+python trainer.py --device cpu --config model_config_6layer.json --dry-run
+```
+
 ### Windows PowerShell
 
 ```powershell

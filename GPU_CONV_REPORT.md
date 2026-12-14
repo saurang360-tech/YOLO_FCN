@@ -40,3 +40,8 @@ needs measurement after this branch is reviewed and merged.
 
 The new CUDA dependency set is in `requirements-cuda.txt`. This branch has not
 been merged into `main`.
+
+CPU preservation was verified by comparing the parsed source against `main`
+after excluding CUDA-only dispatch and helpers: the original convolution,
+pooling, and activation statements match exactly. A CPU forward, backward,
+and weight update also passed with imports of all GPU modules blocked.
