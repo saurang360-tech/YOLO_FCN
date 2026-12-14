@@ -50,6 +50,13 @@ stores the search best; candidate files do not accumulate per attempt.
 All checks use synthetic inputs or validation-only inference before launch.
 New eight-layer training results will be recorded separately from this baseline.
 
+The fresh run has now been launched from `main` using the central settings,
+with its terminal and live plot open separately. Output is
+`runs/voc0712_8layer_224_cuda_1700`. Initial training and periodic checkpoint
+writes were verified; the checkpoint reports 224×224 input, grid 28, and the
+five-selection retry limit. This confirms startup, not model quality. The
+complete pre-launch suite passed **79 tests**.
+
 ## 2026-12-14 — validation retry selection and experiment controls
 
 The accelerated six-layer run was paused during attempt 439. The latest saved
