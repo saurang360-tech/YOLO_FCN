@@ -111,8 +111,9 @@ their losses should not be compared directly:
 
 ```bash
 python trainer.py --device cuda --config model_config_6layer.json \
-  --dataset VOCdevkit/VOC0712 --train-fraction 0.9 --batch-size 8 \
-  --epochs 100 --output runs/voc0712_6layer_aug
+  --dataset VOCdevkit/VOC0712 --train-fraction 0.9 --batch-size 32 \
+  --epochs 1700 --checkpoint-every 256 --log-every 100 \
+  --output runs/voc0712_batch32_1700
 ```
 
 The 10% holdout is selected reproducibly using `--seed`. See
@@ -291,7 +292,7 @@ flags from VOC.
 ### Live training loss
 
 ```bash
-python plot_traning.py --output runs/voc0712_6layer_aug_rot
+python plot_traning.py --output runs/voc0712_batch32_1700
 ```
 
 Open this in a second terminal while the trainer is running. Pass the same

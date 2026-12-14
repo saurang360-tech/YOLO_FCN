@@ -1,6 +1,6 @@
 # YOLO_FCN experiment log
 
-Updated 2026-12-13. This log records measured results separately from ideas for the next experiment. `runs/` is ignored by Git; older run CSV files were cleared to recover disk space. The retained 60/40 best checkpoint is local at `checkpoints/voc_60_40_best.npz` and is also ignored by Git.
+Updated 2026-12-13. This log records measured results separately from ideas for the next experiment. All older local run folders and model checkpoints were removed before the fresh batch-32 run; measured results below remain in this log and the committed plot image.
 
 **Metric warning:** “Class accuracy” below is `100 − class_error_pct` on ground-truth objects assigned to grid cells. It does **not** measure whether a predicted box has the right position, size, or confidence. Detection mAP and box IoU have not been measured for any run, so there is no defensible detection-accuracy comparison yet. Total loss is also affected by the architecture and grid and should only be compared within a run.
 
@@ -16,7 +16,7 @@ For the 60/40 run, validation class accuracy at the lowest-loss checkpoint (epoc
 
 ## Six-layer combined-VOC and two-stage result
 
-The six-layer combined-VOC run reached its best validation loss of **2.45911 at epoch 265**. By epoch 320, its training loss had fallen from **2.38847 to 2.29962**, while validation loss was **2.48144**. The train/validation gap widened from **0.07064 to 0.18182**, with no new best across 11 validation checks. The run was stopped and its local `runs/voc0712_6layer_aug_rot/best.npz` retained; its other run files were deleted to recover space.
+The six-layer combined-VOC run reached its best validation loss of **2.45911 at epoch 265**. By epoch 320, its training loss had fallen from **2.38847 to 2.29962**, while validation loss was **2.48144**. The train/validation gap widened from **0.07064 to 0.18182**, with no new best across 11 validation checks. The run was stopped; its checkpoint was later removed before restarting from random weights with batch size 32.
 
 The two-stage experiment copied those epoch-265 weights and used the same 14,893/1,655 image split. It alternated two epochs with box loss disabled and two epochs of joint loss, for 40 epochs total. Validation always used the full loss and ran at epochs 8, 12, …, 40. Its best **2.47978** at experiment epoch 20 was worse than the source checkpoint's **2.45911**; epoch 40 reached **2.53567** while full training loss was **2.33311**. Thus this alternating schedule did not improve validation performance and also overfit. The experimental trainer and its ignored run files were removed. This result does not test a one-time class pretraining phase followed by uninterrupted joint fine-tuning.
 
