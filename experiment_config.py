@@ -15,9 +15,9 @@ from pathlib import Path
 class ExperimentConfig:
     # Paths and architecture. Resume reads architecture/output from its file.
     ROOT = Path(__file__).resolve().parent
-    MODEL_CONFIG = ROOT / 'model_config_6layer.json'
+    MODEL_CONFIG = ROOT / 'model_config_8layer_224.json'
     DATASET = ROOT / 'VOCdevkit' / 'VOC0712'
-    OUTPUT = ROOT / 'runs' / 'voc0712_experiment'
+    OUTPUT = ROOT / 'runs' / 'voc0712_8layer_224_cuda_1700'
     RESUME_WEIGHTS = None  # Or a Path; an optional positional filename overrides it.
     INITIAL_WEIGHTS = None  # For a fresh run initialized from another model.
     ENABLE_CUDA = True  # False selects the unchanged NumPy CPU implementation.
