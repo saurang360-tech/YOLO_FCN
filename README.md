@@ -7,6 +7,8 @@ It predicts one box per grid cell.
 ## Experiment settings
 
 Edit **`ExperimentConfig` in [`experiment_config.py`](experiment_config.py)**.
+The current preset uses eight convolution layers with mixed 2×2/3×3 filters,
+224×224 inputs, a 28×28 grid, batch 32, and a target of 1700 effective epochs.
 It contains the dataset/model/output paths, epoch target, batch size, loss and
 augmentation strengths, learning-rate and weight-decay curves, retry selection,
 noise growth, logging/checkpoint intervals, and enable switches. The schedule is
@@ -176,8 +178,12 @@ first restart because previous candidate weights were never stored.
 
 The effective epoch count rewinds to the selected checkpoint. A separate attempt
 ID keeps new image orders/augmentation seeds unique and logs unambiguous.
-Retries consume wall time without advancing retained progress, so the default
-unlimited retry policy may run indefinitely before reaching the epoch target.
+Retries consume wall time without advancing retained progress. After five
+selections in one stalled stretch, the trainer restores the best checkpoint
+found in that search and continues forward without noise or another rewind.
+The plot marks that forced continuation black. Further retries are disabled
+until validation improves beyond the selected baseline. `MAX_ROLLBACKS` controls
+this per-stretch limit; zero retains the unlimited policy.
 
 Learning rate and weight decay follow smooth cosine schedules over the highest
 effective epoch reached, independent of rollback count. They weaken toward zero
@@ -372,7 +378,8 @@ progress rows after startup. Use `--refresh-seconds 1` for faster updates.
 New runs keep the first and last detailed progress point per completed epoch;
 `metrics.csv` already holds the epoch mean. The x-axis shows effective epochs.
 After rollback the discarded suffix stays visible in translucent red, the
-selected validation point is orange, and the new blue branch starts from the
+selected validation point is orange, the five-retry forced continuation is black,
+and the new blue branch starts from the
 same effective epoch. Historical attempts retain their original values. `rollback_events.csv` contains just the small reset log;
 no additional weight files are created.
 The lower panel shows class error percentage: the share of assigned,

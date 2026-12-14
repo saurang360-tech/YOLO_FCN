@@ -1,5 +1,53 @@
 # YOLO_FCN experiment log
 
+## 2026-12-14 — archived six-layer baseline; CUDA mAP and eight-layer restart
+
+The completed six-layer baseline has 221,161 parameters, 128×128 input, and a
+14×14 detection grid. It was paused during attempt 439, with its lowest
+validation loss **2.61717 at attempt 360**. Re-evaluating that saved best model
+on the same 1,655-image holdout now gives **mAP@0.5 = 0.009786525 (0.9787%)**.
+This is detection AP, distinct from the much higher assigned-object class
+accuracy reported by the older plots. Historical mAP values were not recorded
+and cannot be added to the old curve retrospectively without those checkpoints.
+
+![Six-layer loss and class-error plot through attempt 439](docs/plots/voc0712_6layer_accel_attempt439.png)
+
+![Enlarged view of the six-layer validation plateau and retry branches](docs/plots/voc0712_6layer_accel_attempt439_zoom.png)
+
+CUDA decoding and same-class matching now keep predictions on the GPU and
+transfer compact scores/matches/class IDs for the unchanged CPU AP integration.
+On identical saved-checkpoint predictions for all 1,655 validation images,
+NumPy and CUDA produced **exactly identical mAP and per-class AP**. The metric
+stage measured **0.728 s CPU vs 0.322 s CUDA (2.26× faster)**, excluding loading
+and model inference. The complete cached-prediction benchmark reserved about
+195 MiB in the CuPy memory pool; this is not a process-wide peak VRAM figure.
+
+The next preset is the original eight-layer mixed 2×2/3×3 architecture:
+**224×224 input → 28×28 grid, 410,281 parameters, batch 32**, with the same
+14,893/1,655 combined-VOC split and augmentation. It starts from fresh weights
+because the six-layer checkpoint has a different architecture. The target is
+**1700 effective epochs**, with validation every five epochs.
+
+Pre-run testing exposed incorrect cuDNN gradients for some asymmetric 2×2
+padding shapes. CUDA now explicitly pads those inputs and crops input gradients;
+the CPU calculation code is unchanged. After the fix, full eight-layer 224×224
+CPU/CUDA output and weight-gradient maximum differences were **1.29e-5** and
+**7.80e-9**, respectively. A synthetic batch-32 forward/backward/reset measured
+**50.7 ms**, with **2.36 GiB of CuPy pool reservation**. These are compute and
+allocator measurements, not an epoch-time or convergence prediction.
+
+Retries now stop after five selections within a stalled stretch. The final
+selection restores the lowest-validation-loss checkpoint found across that
+search, applies no noise, and continues forward without another epoch rewind.
+The plot marks this forced continuation **black**; ordinary retry roots remain
+orange and discarded suffixes remain translucent red. Further retries stay
+disabled until validation improves beyond that selected baseline. LR and weight
+decay remain independent of rollback count. One additional `retry_best.npz`
+stores the search best; candidate files do not accumulate per attempt.
+
+All checks use synthetic inputs or validation-only inference before launch.
+New eight-layer training results will be recorded separately from this baseline.
+
 ## 2026-12-14 — validation retry selection and experiment controls
 
 The accelerated six-layer run was paused during attempt 439. The latest saved

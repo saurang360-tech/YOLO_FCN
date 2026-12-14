@@ -1,5 +1,28 @@
 # AI-developed GPU acceleration
 
+## Eight-layer and mAP checks, 2026-12-14
+
+`gpu_detection_metrics.py` adds optional CuPy batch decoding and greedy
+same-class matching. The NumPy evaluator remains the CPU reference, and the
+global precision-envelope AP calculation stays unchanged on CPU. Tests cover
+14×14/28×28 grids, ties, duplicates, difficult annotations, IoU exactly 0.5,
+empty truth, invalid boxes, and classes without positives. Full-holdout AP
+matches exactly for the six-layer best checkpoint. Metric-only evaluation
+measured 0.728 s CPU versus 0.322 s CUDA on those same predictions.
+
+The eight-layer check revealed a cuDNN asymmetric even-kernel gradient issue
+at 96 input channels and 32 2×2 filters. Explicit CUDA input padding followed
+by valid convolution fixes it; input gradients are cropped back to the original
+extent. The NumPy calculation path is unchanged. A dedicated regression and
+an eight-layer chain test cover the failure. Full 224×224 single-image parity
+measured maximum output/weight-gradient differences of 1.29e-5 / 7.80e-9.
+
+The eight-layer batch-32 synthetic forward/backward/reset median was 50.7 ms,
+with 2.36 GiB reserved by CuPy's allocator. Model count: 410,281 parameters;
+input/output: 3×224×224 → 25×28×28. These figures exclude dataset training.
+
+## Original six-layer convolution benchmark
+
 This implementation changes only CUDA performance code. The NumPy CPU path, architecture,
 training algorithm, loss, and hyperparameters remain unchanged. The CUDA backend
 is entirely AI-developed and can be evaluated through parity tests and measured

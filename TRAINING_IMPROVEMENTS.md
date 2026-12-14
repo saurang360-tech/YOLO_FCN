@@ -1,30 +1,29 @@
 # Detector training improvements
 
-## CUDA mAP handoff
+## CUDA mAP implementation
 
-**Status:** VOC mAP@0.5 and per-class AP are implemented. With
-`--device cuda`, the model runs inference on the GPU and validation copies
-the raw predictions to NumPy for decoding, matching, and AP.
+**Implemented:** CUDA validation selects `gpu_detection_metrics.py` for bounded
+batch decoding and same-class matching. The NumPy implementation remains the
+CPU reference; only compact scores, class IDs, and outcomes transfer to CPU
+for the unchanged global AP ranking. CuPy stays optional for CPU execution.
 
-- [ ] Profile a fixed validation subset from the same checkpoint on CPU and
-  CUDA. Record validation time and peak GPU memory before making changes.
-- [ ] Add a CuPy evaluation path in `cuda_detection_metrics.py` and select it
-  from `trainer.py` when using CUDA. Keep the NumPy evaluator as the CPU
-  reference and keep CuPy optional.
-- [ ] Reuse the box and confidence conventions from `prediction_decoding.py`.
-  Decode boxes and compute same-class IoU on the GPU in bounded batches.
-  Transfer compact confidence and match results if global AP ranking stays
-  on the CPU.
-- [ ] Match the NumPy results for confidence ties, duplicate detections,
-  difficult annotations, IoU exactly 0.5, and classes without eligible
-  ground truth. Keep the current pre-NMS scoring and CSV columns.
-- [ ] Add CPU/CUDA parity tests and run them on an NVIDIA system. Compare
-  mAP, per-class AP, validation time, and peak GPU memory using the same
-  checkpoint and validation images.
+- [x] Match box/confidence conventions, stable ties, duplicate detections,
+  difficult annotations, IoU exactly 0.5, and classes without eligible truth.
+- [x] Keep pre-NMS scoring and the existing CSV columns.
+- [x] Run CPU/CUDA parity tests on NVIDIA hardware, including 14×14/28×28 grids.
+- [x] Compare all 1,655 holdout images from the same saved checkpoint: exactly
+  equal mAP/per-class AP; metric-stage time 0.728 s CPU vs 0.322 s CUDA.
+- [ ] Measure process-wide peak VRAM and whole-epoch time during the new
+  eight-layer run. The pre-run synthetic batch-32 check reserved 2.36 GiB in
+  CuPy's allocator; this is not a process-wide peak measurement.
+
+The eight-layer preset and five-retry forced-continuation experiment are now
+configured explicitly at the user's request. Their new training results remain
+unmeasured; the earlier eight-layer overfitting result below is historical.
 
 ## Experiment priorities
 
-The eight-stage run overfit: its best validation loss was at epoch 50, then training loss continued down while validation loss rose. The next experiments should use the six-layer model, a fixed held-out split, and one change at a time. A lower training loss alone is not a success criterion.
+The eight-stage run overfit: its best validation loss was at epoch 50, then training loss continued down while validation loss rose. That result motivated the six-layer baseline. The current requested experiment returns to eight layers with the same held-out combined-VOC split and the revised GPU/retry implementation. A lower training loss alone is not a success criterion.
 
 | Priority | Improvement | Purpose and what to check |
 | --- | --- | --- |
