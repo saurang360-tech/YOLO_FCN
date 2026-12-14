@@ -1,5 +1,16 @@
 # YOLO_FCN experiment log
 
+## 2026-12-14 — normalization, focal loss, learning rates and CUDA sweep
+
+Nine completed small-network cases; one focal seed repeat failed GPU allocation. Seed-42 best validation mAP: baseline **0.078%**, balanced BCE **0.402%**, positive-normalized BCE **0.480%**, focal **0.485%**. Focal seed 44 reached **0.682%**. Normalization alone nearly matched focusing; objectness improved substantially, classification and box generalization barely moved. Lower fixed learning rates did not win within the tested budget. These are preliminary subset results, not main-model accuracy.
+
+[Full methods, completed results, failure notes, plot captures and next steps](docs/experiments/hypothesis_sweep_2026-12-14.md)
+
+![Held-out normalization and focal comparisons](docs/plots/hypothesis_normalization_holdout_2026-12-14.png)
+
+Speed-only class filtering test: reducing just the output classes barely changed step time; half-width channels improved batch-16 training steps **4.195 → 2.194 ms**. No few-class accuracy claim. Documentation/artifacts only; experimental code remains unpublished.
+
+
 ## 2026-12-14 — small-network focal-objectness screening
 
 Three six-layer 128×128 → 14×14 networks compared the current loss against

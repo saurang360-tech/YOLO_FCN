@@ -1,0 +1,128 @@
+{
+  "classes": [
+    "person",
+    "car",
+    "dog"
+  ],
+  "batch_size": 16,
+  "repeats": 6,
+  "steps_per_repeat": 30,
+  "metrics": {
+    "20_classes": {
+      "parameters": 221161,
+      "macs_per_image": 89979936,
+      "fp32_weight_bytes": 884644,
+      "training_ms": [
+        4.733415222167968,
+        4.189462280273437,
+        4.179217020670573,
+        4.162560017903646,
+        4.2086944580078125,
+        4.201029459635417
+      ],
+      "median_training_ms": 4.195245869954427,
+      "min_training_ms": 4.162560017903646,
+      "max_training_ms": 4.733415222167968,
+      "speedup_vs_20_classes": 1.0,
+      "estimated_compute_epoch_seconds": 3.905773904927571
+    },
+    "3_classes_same_backbone": {
+      "parameters": 219512,
+      "macs_per_image": 89660064,
+      "fp32_weight_bytes": 878048,
+      "training_ms": [
+        4.193482716878255,
+        4.1550443013509115,
+        4.17147954305013,
+        4.1590123494466145,
+        4.168742370605469,
+        4.152171834309896
+      ],
+      "median_training_ms": 4.163877360026042,
+      "min_training_ms": 4.152171834309896,
+      "max_training_ms": 4.193482716878255,
+      "speedup_vs_20_classes": 1.0075334855511182,
+      "estimated_compute_epoch_seconds": 2.0194805196126304
+    },
+    "3_classes_half_channels": {
+      "parameters": 55328,
+      "macs_per_image": 25024560,
+      "fp32_weight_bytes": 221312,
+      "training_ms": [
+        2.4962005615234375,
+        2.212596384684245,
+        2.191992441813151,
+        2.178649648030599,
+        2.1968203226725262,
+        2.188629404703776
+      ],
+      "median_training_ms": 2.1944063822428386,
+      "min_training_ms": 2.178649648030599,
+      "max_training_ms": 2.4962005615234375,
+      "speedup_vs_20_classes": 1.9117907712547704,
+      "estimated_compute_epoch_seconds": 1.0642870953877765
+    }
+  },
+  "timing_scope": "CUDA event elapsed for full graph training steps, with all other training temporarily paused; variants interleaved; duty-cycled between timed bursts. Not inference latency or a few-class accuracy test.",
+  "dataset_counts": {
+    "classes": [
+      "car",
+      "dog",
+      "person"
+    ],
+    "data_seed": 42,
+    "counts": {
+      "train": {
+        "original_images": 14893,
+        "images_with_selected_objects": 7759,
+        "selected_non_difficult_objects": 16718,
+        "retained_image_fraction": 0.5209830121533606
+      },
+      "validation": {
+        "original_images": 1655,
+        "images_with_selected_objects": 875,
+        "selected_non_difficult_objects": 1825,
+        "retained_image_fraction": 0.5287009063444109
+      }
+    },
+    "seconds": 2.3342843055725098
+  },
+  "input_shape": [
+    3,
+    128,
+    128
+  ],
+  "grid_size": 14,
+  "dtype": "float32",
+  "normalization": "uint8 RGB converted to float32 /255 on GPU",
+  "focal_loss": {
+    "alpha": 0.5,
+    "gamma": 2,
+    "box_weight": 5,
+    "class_weight": 1
+  },
+  "backbone_channels": {
+    "20_classes": [
+      24,
+      48,
+      96,
+      96,
+      96
+    ],
+    "3_classes_same_backbone": [
+      24,
+      48,
+      96,
+      96,
+      96
+    ],
+    "3_classes_half_channels": [
+      12,
+      24,
+      48,
+      48,
+      48
+    ]
+  },
+  "limitations": "Speed only; class-remapped annotation targets were temporary, excluded classes were ignored at their centers. No production class filter was implemented and no three-class accuracy result is claimed. Epoch estimates exclude loading, validation, saves, augmentation and pacing rests."
+}
