@@ -1,0 +1,5 @@
+# NVIDIA CUDA 12 path tested on RTX 2070 SUPER. CPU setup uses requirements.txt.
+-r requirements.txt
+cupy-cuda12x==14.2.0
+nvidia-cudnn-frontend==1.18.0
+nvidia-cudnn-cu12==9.29.0.40

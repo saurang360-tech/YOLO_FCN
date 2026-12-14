@@ -80,6 +80,25 @@ class ConvLayer:
         if single:
             x = x[None]
         output_shape = self.output_shape(x.shape)
+        if xp.__name__ == 'cupy':
+            from gpu_convolution import forward
+
+            if self.padding == 'same':
+                ph = max((output_shape[2] - 1) * self.sh + self.kh - x.shape[2], 0)
+                pw = max((output_shape[3] - 1) * self.sw + self.kw - x.shape[3], 0)
+                pre_padding = (ph // 2, pw // 2)
+                post_padding = (ph - pre_padding[0], pw - pre_padding[1])
+            else:
+                pre_padding = post_padding = (0, 0)
+            z = forward(x, self.weights, output_shape, pre_padding, post_padding,
+                        (self.sh, self.sw))
+            z += self.biases[None, :, None, None]
+            self.single_input = single
+            self.last_input, self.last_z = (x, z) if cache else (None, None)
+            self.last_patches = self.last_crop = None
+            self.last_padding = (pre_padding, post_padding)
+            result = self._activate(z, xp)
+            return result[0] if single else result
         crop = None
         if self.padding == 'same':
             ph = max((output_shape[2] - 1) * self.sh + self.kh - x.shape[2], 0)
@@ -115,6 +134,18 @@ class ConvLayer:
             raise ValueError('Output gradient shape mismatch')
         self.grad_biases += delta.sum(axis=(0, 2, 3))
         weights = self.weights
+        if xp.__name__ == 'cupy':
+            from gpu_convolution import backward_data, backward_weights
+
+            pre_padding, post_padding = self.last_padding
+            stride = (self.sh, self.sw)
+            self.grad_weights += backward_weights(self.last_input, delta, weights.shape,
+                                                   pre_padding, post_padding, stride)
+            if not input_gradient:
+                return None
+            dx = backward_data(delta, weights, self.last_input.shape,
+                               pre_padding, post_padding, stride)
+            return dx[0] if self.single_input else dx
         if xp is np:
             dw = np.einsum('nfij,ncijab->fcab', delta, self.last_patches, optimize=True)
         else:

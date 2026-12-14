@@ -18,6 +18,12 @@ python -m pip install -r requirements.txt
 python -m pytest -q tests
 ```
 
+For NVIDIA CUDA 12 acceleration on Linux, install the GPU dependencies in the
+same environment with `python -m pip install -r requirements-cuda.txt`.
+The GPU convolution path uses cuDNN for forward and backward convolution;
+CPU training continues to use the NumPy implementation. The first GPU call
+builds cuDNN plans and may be slower than later calls.
+
 ### Windows PowerShell
 
 ```powershell
