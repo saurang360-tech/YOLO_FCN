@@ -78,3 +78,42 @@ def test_mixed_kernel_gpu_matches_cpu(cupy_gpu):
     for cpu_filter, gpu_filter in zip(cpu.filters, gpu.filters, strict=True):
         np.testing.assert_allclose(cupy_gpu.asnumpy(gpu_filter.grad_weights),
                                    cpu_filter.grad_weights, rtol=1e-4, atol=1e-4)
+
+
+def test_even_kernel_large_channel_gradient_regression(cupy_gpu):
+    groups = [{'count': 32, 'kernel': 2}]
+    cpu = ConvLayer(96, groups, 'relu', np.random.default_rng(8), padding='same')
+    gpu = ConvLayer(96, groups, 'relu', np.random.default_rng(8), padding='same', xp=cupy_gpu)
+    rng = np.random.default_rng(7)
+    image = rng.normal(size=(96, 28, 28)).astype(np.float32)
+    expected = cpu.forward(image)
+    np.testing.assert_allclose(cupy_gpu.asnumpy(gpu.forward(image)), expected, atol=3e-6, rtol=3e-5)
+    gradient = rng.normal(0, 1e-5, size=expected.shape).astype(np.float32)
+    np.testing.assert_allclose(cupy_gpu.asnumpy(gpu.backward(gradient)), cpu.backward(gradient),
+                               atol=1e-9, rtol=1e-3)
+    np.testing.assert_allclose(cupy_gpu.asnumpy(gpu.grad_weights), cpu.grad_weights,
+                               atol=1e-8, rtol=1e-3)
+    assert gpu.last_padding == ((0, 0), (0, 0))  # Padding was materialized.
+
+
+def test_eight_layer_chain_gradient_parity(cupy_gpu):
+    import json
+    from pathlib import Path
+    from trainer import make_network, filter_objects
+
+    config = json.loads((Path(__file__).parents[1] / 'model_config_8layer_224.json').read_text())
+    # Same branches/channels and pooling chain; smaller spatial extent keeps
+    # the regression fast. Full 224x224 parity is also benchmarked before runs.
+    config.update(input_shape=[3, 32, 32], grid_size=4)
+    cpu = make_network(config, 42)
+    gpu = make_network(config, 42, device='cuda')
+    rng = np.random.default_rng(14)
+    image = rng.normal(size=config['input_shape']).astype(np.float32)
+    expected = cpu.forward(image)
+    np.testing.assert_allclose(cupy_gpu.asnumpy(gpu.forward(image)), expected, atol=3e-5, rtol=1e-4)
+    gradient = rng.normal(0, 1e-5, size=expected.shape).astype(np.float32)
+    cpu.backward(gradient, input_gradient=False)
+    gpu.backward(gradient, input_gradient=False)
+    for a, b in zip(filter_objects(cpu), filter_objects(gpu), strict=True):
+        np.testing.assert_allclose(cupy_gpu.asnumpy(b.grad_weights), a.grad_weights,
+                                   atol=1e-7, rtol=1e-3)

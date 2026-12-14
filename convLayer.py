@@ -90,12 +90,23 @@ class ConvLayer:
                 post_padding = (ph - pre_padding[0], pw - pre_padding[1])
             else:
                 pre_padding = post_padding = (0, 0)
+            crop = None
+            if pre_padding != post_padding:
+                # Some cuDNN gradient engines mishandle asymmetric padding for
+                # even kernels. Materialize that padding so all three graph
+                # operations use the same unambiguous valid-convolution domain.
+                top, left = pre_padding
+                crop = (top, left, x.shape[2], x.shape[3])
+                x = xp.pad(x, ((0, 0), (0, 0),
+                               (top, post_padding[0]), (left, post_padding[1])))
+                pre_padding = post_padding = (0, 0)
             z = forward(x, self.weights, output_shape, pre_padding, post_padding,
                         (self.sh, self.sw))
             z += self.biases[None, :, None, None]
             self.single_input = single
             self.last_input, self.last_z = (x, z) if cache else (None, None)
-            self.last_patches = self.last_crop = None
+            self.last_patches = None
+            self.last_crop = crop if cache else None
             self.last_padding = (pre_padding, post_padding)
             result = self._activate(z, xp)
             return result[0] if single else result
@@ -145,6 +156,9 @@ class ConvLayer:
                 return None
             dx = backward_data(delta, weights, self.last_input.shape,
                                pre_padding, post_padding, stride)
+            if self.last_crop is not None:
+                top, left, h, w = self.last_crop
+                dx = dx[:, :, top:top+h, left:left+w]
             return dx[0] if self.single_input else dx
         if xp is np:
             dw = np.einsum('nfij,ncijab->fcab', delta, self.last_patches, optimize=True)
