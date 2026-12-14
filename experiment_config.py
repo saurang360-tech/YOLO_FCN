@@ -52,7 +52,7 @@ class ExperimentConfig:
     # Validation-only retry selection and bounded exploration.
     ENABLE_ROLLBACK = True
     ROLLBACK_PATIENCE = 5
-    MAX_ROLLBACKS = 0  # Unlimited; a stalled experiment may never finish.
+    MAX_ROLLBACKS = 5  # Per stalled stretch; then commit its best and move on.
     ENABLE_ROLLBACK_NOISE = True
     INITIAL_NOISE = .01
     RESUME_NOISE = None  # None preserves saved strength; a fraction overrides it.

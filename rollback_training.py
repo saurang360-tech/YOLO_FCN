@@ -8,13 +8,13 @@ from experiment_config import ExperimentConfig
 
 EVENT_FIELDS = ("trigger_epoch", "best_epoch", "start_epoch", "end_epoch",
                 "best_val", "learning_rate_before", "learning_rate_after",
-                "noise_strength", "selected_epoch", "selected_val")
+                "noise_strength", "selected_epoch", "selected_val", "kind")
 
 
 def epoch_coordinates(last_attempt, events):
     """Project unique attempt IDs onto an epoch axis that rewinds on rollback."""
     triggers = {int(e['trigger_epoch']): int(e.get('selected_epoch') or e['best_epoch'])
-                for e in events}
+                for e in events if e.get('kind', 'rollback') != 'give_up'}
     coordinates = {}
     logical = 1
     for attempt in range(1, last_attempt + 1):
@@ -29,7 +29,8 @@ def kept_epoch(last_attempt, events):
         return 0
     coordinates = epoch_coordinates(last_attempt, events)
     selected = next((int(e.get('selected_epoch') or e['best_epoch']) for e in events
-                     if int(e['trigger_epoch']) == last_attempt), last_attempt)
+                     if int(e['trigger_epoch']) == last_attempt
+                     and e.get('kind', 'rollback') != 'give_up'), last_attempt)
     return coordinates[selected]
 
 
@@ -41,7 +42,8 @@ class RollbackState:
                  branch_start=1, events=None, reference_val=None,
                  candidate_epoch=None, candidate_val=None, selection_version=None,
                  initial_learning_rate=None, schedule_end_epoch=None,
-                 logical_epoch=None, schedule_epoch=1):
+                 logical_epoch=None, schedule_epoch=1, retry_rollbacks=0,
+                 retry_exhausted=False, search_best_epoch=None, search_best_val=None):
         self.learning_rate = float(learning_rate)
         self.patience = int(patience)
         self.lr_factor = float(lr_factor)
@@ -63,6 +65,11 @@ class RollbackState:
         self.schedule_end_epoch = schedule_end_epoch
         self.logical_epoch = logical_epoch
         self.schedule_epoch = int(schedule_epoch)
+        self.retry_rollbacks = int(retry_rollbacks)
+        self.retry_exhausted = bool(retry_exhausted)
+        self.search_best_epoch = search_best_epoch
+        self.search_best_val = search_best_val
+        self.search_best_changed = False
         self.reference_val = best_val if reference_val is None else reference_val
         self.candidate_epoch = candidate_epoch
         self.candidate_val = candidate_val
@@ -79,7 +86,8 @@ class RollbackState:
             "best_val", "best_epoch", "misses", "rollbacks", "branch_start", "events",
             "max_noise_strength", "reference_val", "candidate_epoch", "candidate_val",
             "selection_version", "initial_learning_rate", "schedule_end_epoch",
-            "logical_epoch", "schedule_epoch")}
+            "logical_epoch", "schedule_epoch", "retry_rollbacks", "retry_exhausted",
+            "search_best_epoch", "search_best_val")}
 
     def set_epoch(self, epoch, end_epoch, *, schedule=None):
         """Cosine decay follows elapsed epoch budget, independent of rollbacks."""
@@ -100,14 +108,23 @@ class RollbackState:
         if not np.isfinite(value):
             raise ValueError('Validation loss must be finite')
         global_best = self.best_val is None or value < self.best_val
+        self.search_best_changed = False
         if global_best:
             self.best_val, self.best_epoch = float(value), int(epoch)
+            self.reset_search()
+        elif self.retry_exhausted and self.reference_val is not None and value >= self.reference_val:
+            return False, False, False  # Keep advancing until validation improves.
+        elif self.retry_exhausted:
+            self.reset_search()
+        if not global_best and (self.search_best_val is None or value < self.search_best_val):
+            self.search_best_epoch, self.search_best_val = int(epoch), float(value)
+            self.search_best_changed = True
         if self.reference_val is None or value < self.reference_val:
             self.reference_val = float(value)
             self.reset_candidates()
             self.branch_start = int(epoch) + 1
             return global_best, False, False
-        if self.patience == 0 or (self.max_rollbacks and self.rollbacks >= self.max_rollbacks):
+        if self.patience == 0:
             return global_best, False, False
         self.misses += 1
         candidate = self.candidate_val is None or value < self.candidate_val
@@ -119,26 +136,40 @@ class RollbackState:
         self.misses = 0
         self.candidate_epoch = self.candidate_val = None
 
+    def reset_search(self):
+        self.retry_rollbacks = 0
+        self.retry_exhausted = False
+        self.search_best_epoch = self.search_best_val = None
+
+    def will_give_up(self):
+        return self.max_rollbacks > 0 and self.retry_rollbacks + 1 >= self.max_rollbacks
+
     def rolled_back(self, epoch):
         if self.candidate_epoch is None:
             raise ValueError('No saved validation candidate to restore')
         before = self.learning_rate
-        if self.noise_strength > 0:
+        give_up = self.will_give_up()
+        selected_epoch = self.search_best_epoch if give_up else self.candidate_epoch
+        selected_val = self.search_best_val if give_up else self.candidate_val
+        if not give_up and self.noise_strength > 0:
             # Exponential approach to a cap: stronger exploration each retry,
             # with smaller increases as it approaches the limit.
             self.noise_strength += max(0., self.max_noise_strength - self.noise_strength) * (1. - self.noise_factor)
         event = {
             "trigger_epoch": int(epoch), "best_epoch": self.best_epoch,
-            "selected_epoch": self.candidate_epoch, "selected_val": self.candidate_val,
-            "start_epoch": self.candidate_epoch + 1, "end_epoch": int(epoch),
+            "selected_epoch": selected_epoch, "selected_val": selected_val,
+            "start_epoch": selected_epoch + 1, "end_epoch": int(epoch),
             "best_val": self.best_val, "learning_rate_before": before,
             "learning_rate_after": self.learning_rate,
-            "noise_strength": self.noise_strength,
+            "noise_strength": 0. if give_up else self.noise_strength,
+            "kind": 'give_up' if give_up else 'rollback',
         }
         self.events.append(event)
         self.logical_epoch = kept_epoch(int(epoch), self.events)
         self.rollbacks += 1
-        self.reference_val = self.candidate_val
+        self.retry_rollbacks += 1
+        self.retry_exhausted = give_up
+        self.reference_val = selected_val
         self.reset_candidates()
         self.branch_start = int(epoch) + 1
         return event

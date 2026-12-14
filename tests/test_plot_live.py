@@ -119,3 +119,28 @@ def test_live_plot_uses_fraction_of_epoch_instead_of_vertical_line(tmp_path, mon
     animation._draw_was_started = True
     assert list(plt.gcf().axes[0].lines[2].get_xdata()) == [1, 1.25, 1.5]
     plt.close('all')
+
+
+def test_retry_limit_is_black_and_does_not_rewind_next_branch(tmp_path, monkeypatch):
+    import matplotlib.pyplot as plt
+    import plot_traning
+    import sys
+
+    plt.switch_backend('Agg')
+    (tmp_path / 'progress.csv').write_text(HEADER + ''.join(
+        f'{epoch},100,{epoch * 10},3.0,50\n' for epoch in range(1, 8)))
+    (tmp_path / 'metrics.csv').write_text('epoch,phase,total,class_error_pct\n' + ''.join(
+        f'{epoch},train,3.0,50\n{epoch},val,{epoch},50\n' for epoch in range(1, 8)))
+    (tmp_path / 'rollback_events.csv').write_text(
+        'trigger_epoch,best_epoch,start_epoch,end_epoch,selected_epoch,selected_val,kind\n'
+        '6,1,4,6,3,3,give_up\n')
+    monkeypatch.setattr(sys, 'argv', ['plot_traning.py', '--output', str(tmp_path)])
+    monkeypatch.setattr(plt, 'show', lambda: None)
+    animation = plot_traning.main()
+    animation._draw_was_started = True
+    ax = plt.gcf().axes[0]
+    black = next(line for line in ax.lines if line.get_label() == 'Retry limit: best committed')
+    assert list(black.get_xdata()) == [6] and list(black.get_ydata()) == [3]
+    assert black.get_color() == 'black'
+    assert list(ax.lines[0].get_xdata())[-2:] == [6, 7]
+    plt.close('all')

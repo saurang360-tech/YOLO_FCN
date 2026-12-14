@@ -176,6 +176,70 @@ def test_epoch_coordinates_rewind_and_preserve_branches_across_multiple_rollback
     assert kept_epoch(12, events) == 7
 
 
+def test_fifth_retry_commits_search_best_and_advances_until_improvement():
+    state = RollbackState(learning_rate=.001, patience=2, max_rollbacks=5)
+    state.observe_validation(1, 1.)
+    for epoch in range(2, 12):
+        _, _, ready = state.observe_validation(epoch, float(epoch))
+        if ready:
+            event = state.rolled_back(epoch)
+    assert len(state.events) == 5
+    assert [e['kind'] for e in state.events] == ['rollback'] * 4 + ['give_up']
+    assert event['selected_epoch'] == 2 and event['selected_val'] == 2.
+    assert event['noise_strength'] == 0.
+    assert state.retry_exhausted
+    assert kept_epoch(11, state.events) == epoch_coordinates(11, state.events)[11]
+    assert epoch_coordinates(12, state.events)[12] == state.logical_epoch + 1
+    # Further misses cannot rewind this stalled stretch again.
+    for epoch in range(12, 25):
+        assert state.observe_validation(epoch, 3.) == (False, False, False)
+    assert state.observe_validation(25, 1.5) == (False, False, False)
+    assert not state.retry_exhausted and state.retry_rollbacks == 0
+    assert RollbackState(**state.to_dict()).to_dict() == state.to_dict()
+
+
+def test_retry_limit_loads_search_weights_and_survives_resume(tmp_path, monkeypatch):
+    import json
+    import trainer
+
+    monkeypatch.setattr(trainer.Experiment, 'ENABLE_CUDA', False)
+    config = {'input_shape': [3, 2, 2], 'grid_size': 2, 'num_classes': 1,
+              'architecture': [{'filter_groups': [{'count': 6, 'kernel': 1}], 'activation': 'linear'}]}
+    config_path = tmp_path / 'model.json'
+    config_path.write_text(json.dumps(config))
+    output = tmp_path / 'run'
+    interrupted = [True]
+    entry_weights = []
+
+    def fake_train(model, dataset, loss, *, epoch, **kwargs):
+        if epoch == 4:
+            if interrupted[0]:
+                raise KeyboardInterrupt
+            entry_weights.append(float(trainer.filter_objects(model)[0].weights.flat[0]))
+        for f in trainer.filter_objects(model):
+            f.weights.fill(epoch)
+        return {'total': float(epoch)}
+
+    monkeypatch.setattr(trainer, 'VOCDataset', lambda *a, **k: range(10))
+    monkeypatch.setattr(trainer, 'train_epoch', fake_train)
+    monkeypatch.setattr(trainer, 'validate_epoch', lambda *a, epoch, **k:
+                        {'total': {1: 1., 2: 2., 3: 4., 4: 3., 5: 3.}[epoch]})
+    shared = ['--output', str(output), '--validate-every', '1', '--rollback-patience', '1',
+              '--rollback-max', '2', '--rollback-noise', '0']
+    trainer.main(['--config', str(config_path), '--epochs', '5', *shared])
+    meta = trainer.read_checkpoint(output / 'latest.npz')
+    assert meta['training_state']['events'][-1]['kind'] == 'give_up'
+    assert meta['training_state']['events'][-1]['selected_epoch'] == 2
+    assert meta['training_state']['logical_epoch'] == 3
+    interrupted[0] = False
+    trainer.main(['--resume', str(output / 'latest.npz'), '--epochs', '2', *shared])
+    assert entry_weights == [2.]  # Search best, not last window's epoch-3 weights.
+    meta = trainer.read_checkpoint(output / 'latest.npz')
+    assert meta['training_state']['logical_epoch'] == 5
+    assert meta['training_state']['retry_exhausted']
+    assert len(meta['training_state']['events']) == 2
+
+
 def test_compaction_keeps_two_points_per_finished_epoch_and_active_rows(tmp_path):
     path = tmp_path / "progress.csv"
     path.write_text(

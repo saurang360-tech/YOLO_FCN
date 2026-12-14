@@ -609,6 +609,7 @@ def main(argv=None):
         # A migration must not rewind the already chosen decay progress.
         state.schedule_epoch = max(state.schedule_epoch, completed + 1)
     candidate_path = args.output / "rollback_candidate.npz"
+    search_path = args.output / "retry_best.npz"
     if state.candidate_epoch is not None:
         candidate_meta = read_checkpoint(candidate_path) if candidate_path.is_file() else None
         candidate_state = (candidate_meta or {}).get("training_state") or {}
@@ -616,6 +617,14 @@ def main(argv=None):
                 or candidate_state.get("candidate_val") != state.candidate_val):
             print("[ROLLBACK] Candidate checkpoint unavailable or inconsistent; "
                   "collecting a new validation window.", flush=True)
+            state.reset_candidates()
+    if state.search_best_epoch is not None and not state.retry_exhausted:
+        search_meta = read_checkpoint(search_path) if search_path.is_file() else None
+        search_state = (search_meta or {}).get('training_state') or {}
+        if (search_meta is None or search_meta['epoch'] != state.search_best_epoch
+                or search_state.get('search_best_val') != state.search_best_val):
+            print('[ROLLBACK] Search checkpoint unavailable; starting a fresh retry search.', flush=True)
+            state.reset_search()
             state.reset_candidates()
 
     config['augmentation'] = dict(Experiment.AUGMENTATION) if Experiment.ENABLE_AUGMENTATION else {}
@@ -649,7 +658,7 @@ def main(argv=None):
                 "Use --output to select a different directory."
             )
     if not args.resume:
-        for name in ("latest.npz", "best.npz", "rollback_candidate.npz", "metrics.csv", "progress.csv", "rollback_events.csv"):
+        for name in ("latest.npz", "best.npz", "rollback_candidate.npz", "retry_best.npz", "metrics.csv", "progress.csv", "rollback_events.csv"):
             if (args.output / name).exists():
                 raise ValueError(
                     f"New training run output already contains {name}: {args.output}. "
@@ -778,20 +787,30 @@ def main(argv=None):
                         save_checkpoint(candidate_path,model,config,loss_config,
                                         epoch,seed,best_val=state.best_val,training_options=options,
                                         training_state=state.to_dict())
+                    if state.search_best_changed and state.patience > 0:
+                        save_checkpoint(search_path,model,config,loss_config,
+                                        epoch,seed,best_val=state.best_val,training_options=options,
+                                        training_state=state.to_dict())
                     if should_rollback:
-                        load_checkpoint(candidate_path, model)
+                        give_up = state.will_give_up()
+                        load_checkpoint(search_path if give_up else candidate_path, model)
                         event = state.rolled_back(epoch)
                         perturb_filters(filter_objects(model), event["noise_strength"], seed,
                                         state.rollbacks)
                         rolled_back = True
-                        print(f"[ROLLBACK] validation missed {state.patience} times; "
-                              f"restored lowest of those checks: epoch {event['selected_epoch']} "
+                        print(f"[{'GIVE_UP' if give_up else 'ROLLBACK'}] validation missed {state.patience} times; "
+                              f"restored {'best of retry search' if give_up else 'lowest of those checks'}: "
+                              f"attempt {event['selected_epoch']} "
                               f"(validation {event['selected_val']:.5f}) at epoch {epoch}; "
                               f"effective epoch reset to {state.logical_epoch}; "
                               f"learning rate {event['learning_rate_before']:g} -> "
                               f"{event['learning_rate_after']:g}; "
                               f"weight decay {state.weight_decay(args.weight_decay):g}; "
                               f"weight/bias perturbation up to {100*event['noise_strength']:.3g}%", flush=True)
+                        if give_up:
+                            print('[GIVE_UP] Retry limit reached: committed the best search weights; '
+                                  'continuing forward without rewinding or noise. '
+                                  'Retries re-enable only after validation improves.', flush=True)
                     checkpoint(epoch)
                     if rolled_back:
                         write_events(events_csv, state.events)

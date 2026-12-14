@@ -126,6 +126,8 @@ def main():
                           label='Discarded validation')
     selected_val, = ax.plot([], [], 'o', color='orange', markersize=6,
                             label='Selected retry checkpoint', zorder=5)
+    committed_val, = ax.plot([], [], 'o', color='black', markersize=6,
+                             label='Retry limit: best committed', zorder=6)
     ax.legend()
     ax_error.set_xlabel('Effective epoch (rewinds to selected checkpoint on rollback)')
     ax_error.set_ylabel('Wrong class (%)')
@@ -137,6 +139,8 @@ def main():
     pruned_val_error, = ax_error.plot([], [], 'o', color='red', alpha=.5, markersize=4)
     selected_val_error, = ax_error.plot([], [], 'o', color='orange', markersize=6,
                                       label='Selected retry checkpoint', zorder=5)
+    committed_val_error, = ax_error.plot([], [], 'o', color='black', markersize=6,
+                                        label='Retry limit: best committed', zorder=6)
     ax_error.legend()
     status = fig.text(.10, .025, 'Waiting for progress.csv...', fontsize=9)
     progress = ProgressTail()
@@ -176,7 +180,8 @@ def main():
         for event in events:
             try:
                 pruned_epochs.update(range(int(event['start_epoch']), int(event['end_epoch']) + 1))
-                selected_epochs.add(int(event.get('selected_epoch') or event['best_epoch']))
+                if event.get('kind') != 'give_up':
+                    selected_epochs.add(int(event.get('selected_epoch') or event['best_epoch']))
             except (KeyError, ValueError):
                 continue
         compact_mode = events_path.is_file()
@@ -200,6 +205,12 @@ def main():
             roots = {int(event['trigger_epoch']) + 1:
                      by_epoch.get(int(event.get('selected_epoch') or event['best_epoch']))
                      for event in events}
+            for event in events:
+                if event.get('kind') == 'give_up':
+                    root = roots.get(int(event['trigger_epoch']) + 1)
+                    if root is not None:
+                        roots[int(event['trigger_epoch']) + 1] = (
+                            coordinates[int(event['trigger_epoch'])], *root[1:])
             anchored = []
             for row in train_rows:
                 root = roots.get(row[3])
@@ -242,6 +253,8 @@ def main():
         discarded_error = []
         selected_validation = []
         selected_error = []
+        committed_validation = []
+        committed_error = []
         for record in metrics:
             if record.get('phase') != 'val':
                 continue
@@ -257,9 +270,21 @@ def main():
                     error_target.append((position, float(record['class_error_pct'])))
             except (KeyError, ValueError):
                 continue
+        val_by_epoch = {int(record['epoch']): record for record in metrics
+                        if record.get('phase') == 'val'}
+        for event in events:
+            if event.get('kind') == 'give_up':
+                position = coordinates.get(int(event['trigger_epoch']))
+                if position is None:
+                    continue
+                committed_validation.append((position, float(event['selected_val'])))
+                selected_record = val_by_epoch.get(int(event['selected_epoch']), {})
+                if selected_record.get('class_error_pct'):
+                    committed_error.append((position, float(selected_record['class_error_pct'])))
         for artist, pairs in ((val_markers, validation), (pruned_val, discarded_validation),
                               (val_error_markers, validation_error), (pruned_val_error, discarded_error),
-                              (selected_val, selected_validation), (selected_val_error, selected_error)):
+                              (selected_val, selected_validation), (selected_val_error, selected_error),
+                              (committed_val, committed_validation), (committed_val_error, committed_error)):
             artist.set_data(*zip(*pairs)) if pairs else artist.set_data([], [])
         ax.relim()
         ax.autoscale_view()
