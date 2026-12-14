@@ -1,5 +1,25 @@
 # YOLO_FCN experiment log
 
+## 2026-12-14 — small-network focal-objectness screening
+
+Three six-layer 128×128 → 14×14 networks compared the current loss against
+focal objectness with alpha 0.25 and 0.50 (gamma 2). The architecture, initial
+weights, data, learning rate and update counts were identical across cases.
+Each completed 1,000 epochs on 32 images, then independently restarted for
+150 epochs on 1,024 training / 512 held-out images. No augmentation or
+regularization was used. Highest sampled validation mAP: **0.430%**
+with **Focal α=0.50, γ=2**, compared with **0.081%** for the
+baseline. This is a preliminary single-seed subset result, not the full VOC
+benchmark. Production training was left unchanged.
+
+[Full setup, results, interpretation and plot captures](docs/experiments/small_loss_sweep_2026-12-14.md)
+
+![Held-out comparison of all three small networks](docs/plots/small_loss_sweep_holdout_2026-12-14.png)
+
+This update publishes documentation and measured artifacts only; experimental
+code and live-plot modifications remain local pending review.
+
+
 ## 2026-12-14 — archived six-layer baseline; CUDA mAP and eight-layer restart
 
 The completed six-layer baseline has 221,161 parameters, 128×128 input, and a
