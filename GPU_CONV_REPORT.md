@@ -1,6 +1,6 @@
 # AI-developed GPU acceleration
 
-This branch changes only CUDA performance code. The NumPy CPU path, architecture,
+This implementation changes only CUDA performance code. The NumPy CPU path, architecture,
 training algorithm, loss, and hyperparameters remain unchanged. The CUDA backend
 is entirely AI-developed and can be evaluated through parity tests and measured
 speed without requiring the project owner to understand the kernel internals.
@@ -31,15 +31,15 @@ Validation on an RTX 2070 SUPER with CUDA 12 and cuDNN 9.29:
   gradient differences were at float32 reduction scale (largest `0.0046`
   against a gradient magnitude of `1125.5`).
 - `trainer.py --device cuda --config model_config_6layer.json --dry-run`
-  passed. No dataset training run was started for this branch.
+  passed. Development testing used synthetic tensors, without dataset training.
 
 These numbers measure model compute, not dataset loading, augmentation,
 checkpointing, validation, or total epoch time. The first call builds cuDNN
-plans and compiles kernels; later calls reuse them. Full-run speed still
-needs measurement after this branch is reviewed and merged.
+plans and compiles kernels; later calls reuse them. A fresh 1700-epoch dataset
+run is now running; its initial timings are still warming up.
 
-The new CUDA dependency set is in `requirements-cuda.txt`. This branch has not
-been merged into `main`.
+The new CUDA dependency set is in `requirements-cuda.txt`. The tested GPU
+acceleration changes have been merged into `main`.
 
 CPU preservation was verified by comparing the parsed source against `main`
 after excluding CUDA-only dispatch and helpers: the original convolution,
