@@ -1,0 +1,13 @@
+[Unit]
+Description=YOLO population training heartbeat supervisor
+After=default.target
+
+[Service]
+Type=simple
+WorkingDirectory=%h/Projects/YOLO_FCN
+ExecStart=%h/Projects/YOLO_FCN/.venv/bin/python %h/Projects/YOLO_FCN/population_watchdog.py --database %h/Projects/YOLO_FCN/runs/population_voc0712_40/population.sqlite --training-log /tmp/yolo_swarm_4.log
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=default.target
