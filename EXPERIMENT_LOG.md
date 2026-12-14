@@ -1,6 +1,47 @@
 # YOLO_FCN experiment log
 
-Updated 2026-12-13. This log records measured results separately from ideas for the next experiment. All older local run folders and model checkpoints were removed before the fresh batch-32 run; measured results below remain in this log and the committed plot image.
+## 2026-12-14 — validation retry selection and experiment controls
+
+The accelerated six-layer run was paused during attempt 439. The latest saved
+checkpoint retains attempt 438 plus partial attempt 439 (image 2560/14893).
+Best validation loss remains **2.61717 at attempt 360**; the latest completed
+validation at attempt 435 was **2.64429**, with **57.77% class error**. Recent
+training loss was about 2.69 with augmentation. This suggests a validation
+plateau with regressions; it does not establish a sustained widening
+train/validation gap. These are loss/class-error measurements, not mAP.
+
+The previous implementation restored the all-time best after five validation
+misses and reduced both LR and noise per rollback. Five rollbacks reduced LR
+from 0.001 to 0.00032768 and pending noise strength to 0.016384. It did not
+retain the best of the five missed checks, so that choice cannot be reconstructed
+from historical CSV rows alone: their weights were never saved.
+
+The revised experiment selects the lowest validation loss among five consecutive
+misses and keeps the prefix through that checkpoint. Only the suffix is
+discarded. `best.npz` still preserves the all-time best, while one
+`rollback_candidate.npz` stores the current window's best weights. The plot
+marks selected checkpoints orange, keeps discarded suffixes faint red, and
+starts blue retries from the same effective epoch coordinate. Effective epochs
+rewind; unique attempt IDs continue increasing to give retries fresh shuffles.
+An unlimited retry policy can therefore run indefinitely before the effective
+1700-epoch target is reached.
+
+LR and weight decay use separately adjustable cosine curves over the highest
+effective epoch reached, independent of rollback count. Retries do not cause
+additional decay. Random strength alone gets a small boost per rollback,
+closing 20% of the remaining gap toward a 5% ceiling. All paths, strengths,
+curve powers, epoch/batch settings, loss/augmentation settings, and enable
+switches are declared in `ExperimentConfig` in `experiment_config.py`.
+Initialization derives update counts and schedule spacing from the training
+image count and batch size. A checkpoint filename is the only optional input
+needed to resume; runtime settings are recorded in `experiment.json` on launch.
+
+No training has been started with this revision. The old run remains paused
+until the user asks to resume it. Selection, checkpoint recovery, schedule,
+and plot tests use scripted/synthetic inputs; CPU and CUDA dry runs check
+architecture and backend availability without dataset training.
+
+Earlier results, recorded 2026-12-13. All older local run folders and model checkpoints were removed before the fresh batch-32 run; measured results below remain in this log and the committed plot image.
 
 **Metric warning:** “Class accuracy” below is `100 − class_error_pct` on ground-truth objects assigned to grid cells. It does **not** measure whether a predicted box has the right position, size, or confidence. Detection mAP and box IoU have not been measured for any run, so there is no defensible detection-accuracy comparison yet. Total loss is also affected by the architecture and grid and should only be compared within a run.
 

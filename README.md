@@ -4,6 +4,34 @@ A Pascal VOC 2012 object detector with a configurable convolutional network,
 averaged-gradient training, and optional NVIDIA CUDA acceleration through CuPy.
 It predicts one box per grid cell.
 
+## Experiment settings
+
+Edit **`ExperimentConfig` in [`experiment_config.py`](experiment_config.py)**.
+It contains the dataset/model/output paths, epoch target, batch size, loss and
+augmentation strengths, learning-rate and weight-decay curves, retry selection,
+noise growth, logging/checkpoint intervals, and enable switches. The schedule is
+initialized from the training image count, batch size, and effective epoch
+budget; changing the dataset does not change the schedule's relative duration.
+`LEARNING_RATE_DECAY_POWER` below 1 retains more learning rate for longer; above
+1 decays faster. `WEIGHT_DECAY_POWER` independently adjusts regularization.
+
+```bash
+python trainer.py
+# Or resume an existing experiment using only its checkpoint filename:
+python trainer.py runs/voc0712_gpu_accel_1700/latest.npz
+```
+
+The first command starts a fresh experiment in the configured output directory;
+existing runs are protected from overwrites. Set `RESUME_WEIGHTS` in the class
+if even the filename should be supplied there instead. For a fresh experiment
+initialized from another model, set `INITIAL_WEIGHTS` and a fresh `OUTPUT`.
+Resume reads the architecture, split, and batch size from the checkpoint;
+editable strengths and switches come from the experiment class. Runtime settings
+and derived update counts are recorded in `experiment.json` on launch. Existing
+CLI overrides remain supported for scripts. Without `--epochs`, the configured
+`TOTAL_EPOCHS` is the effective epoch target; an explicit `--epochs N` retains
+its additional-epochs meaning.
+
 ## Setup
 
 Run these commands from the repository root. Create a separate `.venv` on
@@ -65,7 +93,7 @@ available in your Python environment.
 ## Dataset and first run
 
 This repository includes Pascal VOC 2012 under `VOCdevkit/VOC2012` (about
-1.83 GiB). The trainer defaults to `VOCdevkit`. To use a copy on another drive,
+1.83 GiB). The configured experiment defaults to combined VOC2007+VOC2012 under `VOCdevkit/VOC0712`. To use a copy on another drive,
 point `--dataset` at either `VOCdevkit` or its `VOC2012` subdirectory.
 See the [PASCAL VOC project](https://www.robots.ox.ac.uk/~vgg/projects/pascal/VOC/)
 for attribution and the image-source terms.
@@ -82,9 +110,9 @@ VOCdevkit/
         trainval.txt
 ```
 
-Training reads `trainval.txt` and makes a reproducible, disjoint 60% training / 40%
-validation split using `--seed`. Images are shuffled within each split each
-epoch. The default validation loss averages all images in the 40% split. The
+Training reads `trainval.txt` and makes a reproducible, disjoint 90% training / 10%
+validation split by default, using the configured seed. Images are shuffled within each split each
+epoch. The default validation loss averages all images in the configured holdout. The
 prediction viewer defaults to this same `run-val` split when you open a new
 checkpoint; its `--split run-train` option shows the corresponding training set.
 The annotation browser continues to use the official VOC splits.
@@ -97,9 +125,9 @@ python trainer.py --dataset VOCdevkit --epochs 5 --output runs/voc_cpu
 
 The dry run checks the architecture without opening the dataset. The smoke run
 trains on four images and validates on two. The last command trains on the
-full 60% training split and validates on the full 40% validation split every
+configured training split and validates on the full holdout every
 five epochs and at the end.
-Weights update once per batch using the average gradient of 25 images by
+Weights update once per batch using the average gradient of 32 images by
 default; the final shorter batch is averaged over its actual image count.
 
 ### Combined VOC2007 + VOC2012 detection data
@@ -137,21 +165,29 @@ python trainer.py --device cuda --config model_config_6layer.json \
 
 The 10% holdout is selected reproducibly using `--seed`. See
 [`TRAINING_IMPROVEMENTS.md`](TRAINING_IMPROVEMENTS.md) for what to test next and why.
-On new trainer launches, five consecutive validation checks without a new
-lowest loss restore the best weights. The restored model receives up to 5%
-random relative perturbation to its weights and biases, then trains on newly
-shuffled batches. After each rollback, the learning rate and perturbation
-strength are multiplied by 0.8, so later retries are gentler. The learning
-rate and noise strength stop shrinking at 0.00001 and 0.001. The saved
-`best.npz` is never perturbed. New runs also use weight decay of 0.0001 on
-weights during updates (biases are excluded). Set `--rollback-noise 0` or
-`--weight-decay 0` to disable either experiment; use
-`--rollback-lr-factor` and `--rollback-noise-factor` to adjust the decay.
-Use `--rollback-patience N` to change the five-check wait or
-`--rollback-patience 0` to disable rollback. `--rollback-max N` limits the
-number of retries (default 0 means no limit before the epoch budget ends).
-Rollback state is saved in `latest.npz` for crash recovery. An already-running
-trainer keeps the behavior it started with until it is restarted.
+Five consecutive validation checks without improvement trigger a retry. The
+trainer restores the lowest-loss checkpoint **among those five checks**, keeps
+all progress through that point, and discards only the suffix after it. The
+selected point becomes the next retry baseline; `best.npz` separately preserves
+the all-time lowest validation loss. Selection uses validation loss only.
+`rollback_candidate.npz` holds just the current window's best weights, so five
+candidate checkpoints do not accumulate. Old runs start a fresh window on their
+first restart because previous candidate weights were never stored.
+
+The effective epoch count rewinds to the selected checkpoint. A separate attempt
+ID keeps new image orders/augmentation seeds unique and logs unambiguous.
+Retries consume wall time without advancing retained progress, so the default
+unlimited retry policy may run indefinitely before reaching the epoch target.
+
+Learning rate and weight decay follow smooth cosine schedules over the highest
+effective epoch reached, independent of rollback count. They weaken toward zero
+near the configured epoch target; repeated retries at one point do not keep
+reducing them. Random perturbations alone increase on rollback: their starting
+strength is 1%, with each retry closing 20% of the remaining gap to the 5% cap.
+Set the corresponding `ENABLE_*` switches or strengths in `ExperimentConfig`.
+The restored model trains on newly shuffled batches. `best.npz` is never
+perturbed. Checkpoint metadata preserves retry, schedule, and epoch state for
+crash recovery. Running processes adopt edits only after restart.
 The six-layer config now enables box-aware training augmentation: independent
 50% chances of a horizontal flip and a 90°, 180°, or 270° rotation, plus up to
 15% brightness and contrast variation and 10% saturation variation. Bounding
@@ -190,26 +226,24 @@ compatible driver and wheel versions.
 | --- | --- | --- |
 | `--dataset PATH` | `VOCdevkit` | Path to `VOCdevkit` or `VOC2012`. |
 | `--config PATH` | Built-in architecture | Use a JSON model configuration. See `model_config.json`. |
-| `--device {cpu,cuda}` | `cpu` | Select NumPy CPU execution or CuPy CUDA execution. |
+| `--device {cpu,cuda}` | `cuda` | Select NumPy CPU execution or CuPy CUDA execution. |
 | `--epochs N` | `1` | Number of additional completed epochs to attempt. |
 | `--train-limit N` | `0` | Training images per epoch. Zero uses the full split. |
 | `--val-limit N` | `0` | Validation images per epoch. Zero uses the full split. A limit samples a new shuffled subset each epoch. |
-| `--train-fraction F` | `0.6` | Fraction of VOC `trainval` images used for training; the rest are validation. |
-| `--batch-size N` | `25` | Images whose gradients are averaged before each weight update. |
+| `--train-fraction F` | `0.9` | Fraction of VOC `trainval` images used for training; the rest are validation. |
+| `--batch-size N` | `32` | Images whose gradients are averaged before each weight update. |
 | `--validate-every N` | `5` | Validate every N epochs and at the final epoch of this command. |
 | `--prefetch-batches N` | `2` | Decoded batches prepared ahead on a loader thread. Zero disables prefetch. |
 | `--no-disk-cache` | Off | Disable the reusable decoded-image and annotation cache under the output directory. |
 | `--fixed-subset` | Off | Reuse the same limited training subset each epoch while reshuffling its order. |
 | `--no-validation` | Off | Skip validation. Only the training split is required. |
-| `--learning-rate RATE` | `0.001` | Averaged-gradient update step size. |
-| `--weight-decay RATE` | `0.0001` | Weight shrinkage during updates; `0` disables it. |
-| `--rollback-noise FRACTION` | `0.05` | Largest relative weight/bias change after restoring the best checkpoint. |
-| `--rollback-noise-factor F` | `0.8` | Multiplier for noise strength after each rollback. |
-| `--rollback-lr-factor F` | `0.8` | Multiplier for learning rate after each rollback. |
-| `--rollback-min-lr RATE` | `0.00001` | Lower limit for learning rate after repeated rollbacks. |
-| `--rollback-min-noise FRACTION` | `0.001` | Lower limit for perturbation after repeated rollbacks. |
+| `--learning-rate RATE` | `0.001` | Initial update step size; cosine decay follows effective progress. |
+| `--weight-decay RATE` | `0.0001` | Initial weight shrinkage coefficient; its own cosine curve weakens it. |
+| `--rollback-noise FRACTION` | `0.01` | Initial random strength; `0` disables perturbation. |
+| `--rollback-max-noise FRACTION` | `0.05` | Ceiling for gradually increasing random strength. |
+| `--rollback-noise-factor F` | `0.8` | Fraction of the remaining gap to the ceiling after a retry. |
 | `--seed N` | `42` | Weight initialization and training order for a fresh model. |
-| `--output PATH` | `runs/voc_cpu` | Directory for checkpoints and CSV logs. |
+| `--output PATH` | `runs/voc0712_experiment` | Directory for checkpoints and CSV logs. |
 | `--resume PATH` | None | Continue from the epoch or image position in a checkpoint. |
 | `--init-weights PATH` | None | Start a fresh run using checkpoint weights. |
 | `--log-every N` | `1` | Log progress every N images and at the end of the split. Zero disables per-image progress and the live training CSV. |
@@ -320,9 +354,10 @@ The plot reads `progress.csv` for training loss and `metrics.csv` for
 validation markers. It refreshes every five seconds and reads only new
 progress rows after startup. Use `--refresh-seconds 1` for faster updates.
 New runs keep the first and last detailed progress point per completed epoch;
-`metrics.csv` already holds the epoch mean. If a rollback happens, its
-discarded epoch means appear as faint red training segments and its validation
-checks as red dots. `rollback_events.csv` contains just the small reset log;
+`metrics.csv` already holds the epoch mean. The x-axis shows effective epochs.
+After rollback the discarded suffix stays visible in translucent red, the
+selected validation point is orange, and the new blue branch starts from the
+same effective epoch. Historical attempts retain their original values. `rollback_events.csv` contains just the small reset log;
 no additional weight files are created.
 The lower panel shows class error percentage: the share of assigned,
 non-difficult objects whose predicted class is wrong. This does not measure
