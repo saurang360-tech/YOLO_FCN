@@ -34,6 +34,15 @@ class MaxPoolLayer:
         if single:
             x = x[None]
         n, c, oh, ow = self.output_shape(x.shape)
+        if xp.__name__ == 'cupy':
+            from gpu_pooling import forward
+
+            out, winners = forward(x, (n, c, oh, ow), (self.kh, self.kw),
+                                   (self.sh, self.sw), cache=cache)
+            self.single_input = single
+            self.last_shape = x.shape if cache else None
+            self.argmax_positions = winners
+            return out[0] if single else out
         windows = xp.lib.stride_tricks.sliding_window_view(x, (self.kh, self.kw), axis=(2, 3))
         patches = windows[:, :, ::self.sh, ::self.sw].reshape(n, c, oh, ow, self.kh * self.kw)
         # Flatten each window in row-major order so ties use the first maximum.
@@ -59,6 +68,12 @@ class MaxPoolLayer:
             grad = grad[None]
         if grad.shape != self.argmax_positions.shape[:4]:
             raise ValueError('Output gradient shape mismatch')
+        if xp.__name__ == 'cupy':
+            from gpu_pooling import backward
+
+            dx = backward(grad, self.argmax_positions, self.last_shape,
+                          (self.kh, self.kw), (self.sh, self.sw))
+            return dx[0] if self.single_input else dx
         dx = xp.zeros(self.last_shape, dtype=np.float32)
         batches = xp.arange(grad.shape[0])[:, None, None, None]
         channels = xp.arange(grad.shape[1])[None, :, None, None]

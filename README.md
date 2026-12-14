@@ -20,9 +20,13 @@ python -m pytest -q tests
 
 For NVIDIA CUDA 12 acceleration on Linux, install the GPU dependencies in the
 same environment with `python -m pip install -r requirements-cuda.txt`.
-The GPU convolution path uses cuDNN for forward and backward convolution;
-CPU training continues to use the NumPy implementation. The first GPU call
-builds cuDNN plans and may be slower than later calls.
+The GPU convolution path uses cuDNN for forward and backward convolution, and
+CUDA pooling uses dedicated kernels. This performance backend is entirely
+AI-developed; the NumPy CPU implementation is the reference for learning
+behavior. Automated CPU/CUDA parity tests and synthetic benchmarks validate
+the backend without requiring the project owner to understand kernel internals.
+The first GPU call builds cuDNN plans and compiles pooling kernels, so it may
+be slower than later calls.
 
 ### Windows PowerShell
 
