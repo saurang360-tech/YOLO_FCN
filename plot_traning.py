@@ -83,7 +83,7 @@ class ProgressTail:
                 display_elapsed = elapsed + self.elapsed_offset
                 self.last_elapsed = display_elapsed
                 minutes = display_elapsed / 60
-                self.points.append((minutes, loss, error))
+                self.points.append((minutes, loss, error, epoch))
                 self.epoch_end[epoch] = minutes
                 self.count += 1
                 self.latest_epoch = epoch
@@ -112,21 +112,31 @@ def main():
     ax.set_title('YOLO_FCN training — live loss and class error')
     ax.set_ylabel('Loss')
     line, = ax.plot([], [], label='Training mean loss')
+    pruned_line, = ax.plot([], [], color='red', alpha=.3, linewidth=1,
+                           label='Discarded training attempt')
+    live_line, = ax.plot([], [], color=line.get_color(), alpha=.65, linewidth=1)
     val_markers, = ax.plot([], [], 'o', label='Validation loss (epoch end)')
+    pruned_val, = ax.plot([], [], 'o', color='red', alpha=.5, markersize=4,
+                          label='Discarded validation')
     ax.legend()
     ax_error.set_xlabel('Elapsed minutes')
     ax_error.set_ylabel('Wrong class (%)')
     ax_error.set_ylim(0, 100)
     error_line, = ax_error.plot([], [], label='Training class error')
+    pruned_error_line, = ax_error.plot([], [], color='red', alpha=.3, linewidth=1)
+    live_error_line, = ax_error.plot([], [], color=error_line.get_color(), alpha=.65, linewidth=1)
     val_error_markers, = ax_error.plot([], [], 'o', label='Validation class error (epoch end)')
+    pruned_val_error, = ax_error.plot([], [], 'o', color='red', alpha=.5, markersize=4)
     ax_error.legend()
     status = fig.text(.10, .025, 'Waiting for progress.csv...', fontsize=9)
     progress = ProgressTail()
     metrics_stamp = None
     metrics = []
+    events_stamp = None
+    events = []
 
     def update(_):
-        nonlocal metrics_stamp, metrics
+        nonlocal metrics_stamp, metrics, events_stamp, events
         progress.read(args.output / 'progress.csv')
         metrics_path = args.output / 'metrics.csv'
         try:
@@ -137,41 +147,91 @@ def main():
         if stamp != metrics_stamp:
             metrics = read_csv(metrics_path)
             metrics_stamp = stamp
+        events_path = args.output / 'rollback_events.csv'
+        try:
+            stat = events_path.stat()
+            event_stamp = (stat.st_size, stat.st_mtime_ns)
+        except OSError:
+            event_stamp = None
+        if event_stamp != events_stamp:
+            events = read_csv(events_path)
+            events_stamp = event_stamp
 
         if not progress.points:
-            return line, val_markers, error_line, val_error_markers, status
-        line.set_data([p[0] for p in progress.points], [p[1] for p in progress.points])
-        error_points = [(p[0], p[2]) for p in progress.points if p[2] is not None]
-        if error_points:
-            error_line.set_data(*zip(*error_points))
+            return (line, pruned_line, live_line, val_markers, pruned_val,
+                    error_line, pruned_error_line, live_error_line,
+                    val_error_markers, pruned_val_error, status)
+        pruned_epochs = set()
+        for event in events:
+            try:
+                pruned_epochs.update(range(int(event['start_epoch']), int(event['end_epoch']) + 1))
+            except (KeyError, ValueError):
+                continue
+        compact_mode = events_path.is_file()
+        if compact_mode:
+            train_rows = []
+            completed_epochs = set()
+            for record in metrics:
+                if record.get('phase') != 'train':
+                    continue
+                try:
+                    epoch = int(record['epoch'])
+                    train_rows.append((progress.epoch_end[epoch], float(record['total']),
+                                       float(record['class_error_pct']) if record.get('class_error_pct') else None,
+                                       epoch))
+                    completed_epochs.add(epoch)
+                except (KeyError, ValueError):
+                    continue
+            line.set_data([p[0] for p in train_rows],
+                          [p[1] if p[3] not in pruned_epochs else float('nan') for p in train_rows])
+            pruned_line.set_data([p[0] for p in train_rows],
+                                 [p[1] if p[3] in pruned_epochs else float('nan') for p in train_rows])
+            error_line.set_data([p[0] for p in train_rows],
+                                [p[2] if p[3] not in pruned_epochs and p[2] is not None
+                                 else float('nan') for p in train_rows])
+            pruned_error_line.set_data([p[0] for p in train_rows],
+                                       [p[2] if p[3] in pruned_epochs and p[2] is not None
+                                        else float('nan') for p in train_rows])
+            active = [p for p in progress.points
+                      if p[3] == progress.latest_epoch and p[3] not in completed_epochs]
+            live_line.set_data([p[0] for p in active], [p[1] for p in active])
+            live_error = [p for p in active if p[2] is not None]
+            live_error_line.set_data([p[0] for p in live_error], [p[2] for p in live_error])
+        else:
+            line.set_data([p[0] for p in progress.points], [p[1] for p in progress.points])
+            error_points = [p for p in progress.points if p[2] is not None]
+            error_line.set_data([p[0] for p in error_points], [p[2] for p in error_points])
+
         validation = []
         validation_error = []
+        discarded_validation = []
+        discarded_error = []
         for record in metrics:
             if record.get('phase') != 'val':
                 continue
             try:
-                minutes = progress.epoch_end[int(record['epoch'])]
-                validation.append((minutes, float(record['total'])))
+                epoch = int(record['epoch'])
+                minutes = progress.epoch_end[epoch]
+                target = discarded_validation if epoch in pruned_epochs else validation
+                target.append((minutes, float(record['total'])))
                 if record.get('class_error_pct'):
-                    validation_error.append((minutes, float(record['class_error_pct'])))
+                    error_target = discarded_error if epoch in pruned_epochs else validation_error
+                    error_target.append((minutes, float(record['class_error_pct'])))
             except (KeyError, ValueError):
                 continue
-        if validation:
-            val_markers.set_data(*zip(*validation))
-        else:
-            val_markers.set_data([], [])
-        if validation_error:
-            val_error_markers.set_data(*zip(*validation_error))
-        else:
-            val_error_markers.set_data([], [])
+        for artist, pairs in ((val_markers, validation), (pruned_val, discarded_validation),
+                              (val_error_markers, validation_error), (pruned_val_error, discarded_error)):
+            artist.set_data(*zip(*pairs)) if pairs else artist.set_data([], [])
         ax.relim()
         ax.autoscale_view()
         status.set_text(
             f'{progress.count} log points ({len(progress.points)} displayed); '
-            f'latest epoch {progress.latest_epoch} | '
+            f'latest epoch {progress.latest_epoch} | {len(events)} rollbacks | '
             f'refresh every {args.refresh_seconds:g}s'
         )
-        return line, val_markers, error_line, val_error_markers, status
+        return (line, pruned_line, live_line, val_markers, pruned_val,
+                error_line, pruned_error_line, live_error_line,
+                val_error_markers, pruned_val_error, status)
 
     animation = FuncAnimation(fig, update, interval=int(args.refresh_seconds * 1000),
                               blit=False, cache_frame_data=False)

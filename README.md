@@ -117,6 +117,15 @@ python trainer.py --device cuda --config model_config_6layer.json \
 
 The 10% holdout is selected reproducibly using `--seed`. See
 [`TRAINING_IMPROVEMENTS.md`](TRAINING_IMPROVEMENTS.md) for what to test next and why.
+On new trainer launches, five consecutive validation checks without a new
+lowest loss restore the best weights. Epoch numbers continue forward, and
+the shuffled batches give the restored weights a new attempt. The learning
+rate stays unchanged by default; `--rollback-lr-factor 0.5` halves it on
+each rollback. Use `--rollback-patience N` to change the five-check wait or
+`--rollback-patience 0` to disable rollback. `--rollback-max N` limits the
+number of retries (default 0 means no limit before the epoch budget ends).
+Rollback state is saved in `latest.npz` for crash recovery. An already-running
+trainer keeps the behavior it started with until it is restarted.
 The six-layer config now enables box-aware training augmentation: independent
 50% chances of a horizontal flip and a 90°, 180°, or 270° rotation, plus up to
 15% brightness and contrast variation and 10% saturation variation. Bounding
@@ -278,6 +287,11 @@ Open this in a second terminal while the trainer is running. Pass the same
 The plot reads `progress.csv` for training loss and `metrics.csv` for
 validation markers. It refreshes every five seconds and reads only new
 progress rows after startup. Use `--refresh-seconds 1` for faster updates.
+New runs keep the first and last detailed progress point per completed epoch;
+`metrics.csv` already holds the epoch mean. If a rollback happens, its
+discarded epoch means appear as faint red training segments and its validation
+checks as red dots. `rollback_events.csv` contains just the small reset log;
+no additional weight files are created.
 The lower panel shows class error percentage: the share of assigned,
 non-difficult objects whose predicted class is wrong. This does not measure
 bounding-box accuracy or false positives. Older logs do not contain historical
