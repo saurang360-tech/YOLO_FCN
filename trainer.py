@@ -356,8 +356,11 @@ def validate_epoch(model, ds, loss_fn, *, epoch, limit, seed, log_every, batch_s
         predictions = model.forward(images, cache=False)
         batch_metrics, _ = loss_fn.batch(predictions, samples, xp=model.xp)
         if detection_metrics is not None:
-            for prediction, sample in zip(to_numpy(predictions), samples, strict=True):
-                detection_metrics.update(prediction, sample)
+            if hasattr(detection_metrics, 'update_batch'):
+                detection_metrics.update_batch(predictions, samples)
+            else:
+                for prediction, sample in zip(to_numpy(predictions), samples, strict=True):
+                    detection_metrics.update(prediction, sample)
         for metrics in batch_metrics:
             for k in METRICS:
                 totals[k] = totals.get(k,0.) + float(metrics.get(k,0.))
@@ -370,6 +373,13 @@ def validate_epoch(model, ds, loss_fn, *, epoch, limit, seed, log_every, batch_s
     if detection_metrics is not None:
         metrics.update(detection_metrics.summarize())
     return metrics
+
+
+def make_detection_metrics(device):
+    if device == 'cuda':
+        from gpu_detection_metrics import CUDAVOCDetectionMetrics
+        return CUDAVOCDetectionMetrics()
+    return VOCDetectionMetrics()
 
 
 def parse_args(argv=None):
@@ -748,7 +758,7 @@ def main(argv=None):
                                            limit=args.val_limit,seed=seed,log_every=args.log_every,
                                            batch_size=args.batch_size,prefetch_batches=args.prefetch_batches,
                                            display_epoch=logical_epoch,
-                                           detection_metrics=(VOCDetectionMetrics()
+                                           detection_metrics=(make_detection_metrics(args.device)
                                                               if Experiment.ENABLE_DETECTION_METRICS else None))
                 if val_metrics is not None:
                     append_metrics(args.output/"metrics.csv",epoch,"val",val_metrics)
