@@ -270,12 +270,14 @@ flags from VOC.
 ### Live training loss
 
 ```bash
-python plot_traning.py --output runs/voc_cpu
+python plot_traning.py --output runs/voc0712_6layer_aug_rot
 ```
 
-Pass the same `--output` directory used by the trainer. The default is
-`runs/voc_cpu`. The plot reads `progress.csv` for training loss and
-`metrics.csv` for validation markers. It refreshes every three seconds.
+Open this in a second terminal while the trainer is running. Pass the same
+`--output` directory used by the trainer; the default is `runs/voc_cpu`.
+The plot reads `progress.csv` for training loss and `metrics.csv` for
+validation markers. It refreshes every five seconds and reads only new
+progress rows after startup. Use `--refresh-seconds 1` for faster updates.
 The lower panel shows class error percentage: the share of assigned,
 non-difficult objects whose predicted class is wrong. This does not measure
 bounding-box accuracy or false positives. Older logs do not contain historical
