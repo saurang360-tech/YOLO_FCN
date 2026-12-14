@@ -49,6 +49,6 @@ class Filter:
         self.grad_weights.fill(0)
         self._grad_bias.fill(0)
 
-    def step(self, learning_rate):
-        self.weights -= np.float32(learning_rate) * self.grad_weights
+    def step(self, learning_rate, weight_decay=0.0):
+        self.weights -= np.float32(learning_rate) * (self.grad_weights + np.float32(weight_decay) * self.weights)
         self.bias -= np.float32(learning_rate) * self.grad_bias

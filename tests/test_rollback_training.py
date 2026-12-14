@@ -2,8 +2,9 @@ import csv
 
 import numpy as np
 
-from rollback_training import RollbackState, compact_progress, write_events
+from rollback_training import RollbackState, compact_progress, perturb_filters, write_events
 from trainer import sample_indices
+from filter import Filter
 
 
 def test_five_misses_restore_from_best_and_track_discarded_branch(tmp_path):
@@ -35,6 +36,34 @@ def test_five_misses_restore_from_best_and_track_discarded_branch(tmp_path):
         rows = list(csv.DictReader(handle))
     assert len(rows) == 2
     assert rows[0]["learning_rate_after"] == "0.005"
+
+
+def test_rollback_noise_anneals_and_changes_zero_bias_without_touching_source():
+    state = RollbackState(learning_rate=.01, patience=1, lr_factor=.8,
+                          noise_strength=.05, noise_factor=.5)
+    state.improved(1, 2.0)
+    assert state.missed()
+    first = state.rolled_back(2)
+    assert first["noise_strength"] == .05
+    assert np.isclose(first["learning_rate_after"], .008)
+    assert state.missed()
+    second = state.rolled_back(3)
+    assert second["noise_strength"] == .025
+    assert np.isclose(second["learning_rate_after"], .0064)
+    assert RollbackState(**state.to_dict()).to_dict() == state.to_dict()
+
+    f = Filter(3, rng=np.random.default_rng(5))
+    original = f.weights.copy()
+    perturb_filters([f], .05, 42, 1)
+    assert not np.array_equal(f.weights, original)
+    assert np.any(f.weights != original)
+    assert np.all(np.abs(f.weights - original) <= .050001 * np.abs(original))
+    assert f.bias != 0
+    other = Filter(3, rng=np.random.default_rng(5))
+    perturb_filters([other], .05, 42, 1)
+    np.testing.assert_array_equal(other.weights, f.weights)
+    assert other.bias == f.bias
+    assert np.array_equal(original, Filter(3, rng=np.random.default_rng(5)).weights)
 
 
 def test_compaction_keeps_two_points_per_finished_epoch_and_active_rows(tmp_path):

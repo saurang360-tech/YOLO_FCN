@@ -149,7 +149,7 @@ class ConvLayer:
         self.grad_weights.fill(0)
         self.grad_biases.fill(0)
 
-    def step(self, learning_rate):
+    def step(self, learning_rate, weight_decay=0.0):
         rate = np.float32(learning_rate)
-        self.weights -= rate * self.grad_weights
+        self.weights -= rate * (self.grad_weights + np.float32(weight_decay) * self.weights)
         self.biases -= rate * self.grad_biases

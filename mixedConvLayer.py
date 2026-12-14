@@ -47,6 +47,6 @@ class MixedConvLayer:
         for branch in self.branches:
             branch.zero_grad()
 
-    def step(self, learning_rate):
+    def step(self, learning_rate, weight_decay=0.0):
         for branch in self.branches:
-            branch.step(learning_rate)
+            branch.step(learning_rate, weight_decay)

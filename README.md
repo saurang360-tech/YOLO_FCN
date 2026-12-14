@@ -118,10 +118,15 @@ python trainer.py --device cuda --config model_config_6layer.json \
 The 10% holdout is selected reproducibly using `--seed`. See
 [`TRAINING_IMPROVEMENTS.md`](TRAINING_IMPROVEMENTS.md) for what to test next and why.
 On new trainer launches, five consecutive validation checks without a new
-lowest loss restore the best weights. Epoch numbers continue forward, and
-the shuffled batches give the restored weights a new attempt. The learning
-rate stays unchanged by default; `--rollback-lr-factor 0.5` halves it on
-each rollback. Use `--rollback-patience N` to change the five-check wait or
+lowest loss restore the best weights. The restored model receives up to 5%
+random relative perturbation to its weights and biases, then trains on newly
+shuffled batches. After each rollback, the learning rate and perturbation
+strength are multiplied by 0.8, so later retries are gentler. The saved
+`best.npz` is never perturbed. New runs also use weight decay of 0.0001 on
+weights during updates (biases are excluded). Set `--rollback-noise 0` or
+`--weight-decay 0` to disable either experiment; use
+`--rollback-lr-factor` and `--rollback-noise-factor` to adjust the decay.
+Use `--rollback-patience N` to change the five-check wait or
 `--rollback-patience 0` to disable rollback. `--rollback-max N` limits the
 number of retries (default 0 means no limit before the epoch budget ends).
 Rollback state is saved in `latest.npz` for crash recovery. An already-running
@@ -176,6 +181,10 @@ compatible driver and wheel versions.
 | `--fixed-subset` | Off | Reuse the same limited training subset each epoch while reshuffling its order. |
 | `--no-validation` | Off | Skip validation. Only the training split is required. |
 | `--learning-rate RATE` | `0.001` | Averaged-gradient update step size. |
+| `--weight-decay RATE` | `0.0001` | Weight shrinkage during updates; `0` disables it. |
+| `--rollback-noise FRACTION` | `0.05` | Largest relative weight/bias change after restoring the best checkpoint. |
+| `--rollback-noise-factor F` | `0.8` | Multiplier for noise strength after each rollback. |
+| `--rollback-lr-factor F` | `0.8` | Multiplier for learning rate after each rollback. |
 | `--seed N` | `42` | Weight initialization and training order for a fresh model. |
 | `--output PATH` | `runs/voc_cpu` | Directory for checkpoints and CSV logs. |
 | `--resume PATH` | None | Continue from the epoch or image position in a checkpoint. |

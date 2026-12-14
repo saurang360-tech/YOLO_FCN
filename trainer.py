@@ -32,7 +32,7 @@ from augmentation import augment_sample, validate_augmentation
 from array_backend import to_numpy
 from detectionLoss import DetectionLoss
 from layerStack import LayerStack
-from rollback_training import RollbackState, compact_progress, write_events
+from rollback_training import RollbackState, compact_progress, perturb_filters, write_events
 from vocDataset import VOCDataset
 
 DEFAULT_CONFIG = {
@@ -278,7 +278,7 @@ def train_epoch(model, ds, loss_fn, *, epoch, seed, limit, fixed_subset,
                 learning_rate, batch_size, started, planned_last_epoch, log_every,
                 checkpoint_every, checkpoint_seconds, checkpoint_callback,
                 prefetch_batches=0, resume_progress=None, progress_callback=None,
-                augmentation=None):
+                augmentation=None, weight_decay=0.0):
     indices = sample_indices(len(ds), limit, seed, epoch, fixed_subset)
     total = len(indices)
     if resume_progress:
@@ -308,7 +308,10 @@ def train_epoch(model, ds, loss_fn, *, epoch, seed, limit, fixed_subset,
         if not all(np.isfinite(metric["total"]) for metric in batch_metrics) or not bool(model.xp.isfinite(grad).all()):
             raise FloatingPointError(f"Nonfinite loss/gradient near {samples[0]['image_id']}")
         model.backward(grad / len(samples), input_gradient=False)
-        model.step(learning_rate)
+        if weight_decay:
+            model.step(learning_rate, weight_decay)
+        else:
+            model.step(learning_rate)
         now = time.monotonic()
         for metrics in batch_metrics:
             for k in METRICS:
@@ -374,10 +377,16 @@ def parse_args(argv=None):
     parser.add_argument("--prefetch-batches", type=int, default=2, help="Decoded batches to prepare ahead on a loader thread; 0 disables")
     parser.add_argument("--no-disk-cache", action="store_true", help="Disable reusable decoded-image and annotation cache")
     parser.add_argument("--learning-rate", type=float, default=1.e-3)
+    parser.add_argument("--weight-decay", type=float, default=None,
+                        help="L2 decay on weights, not biases; default 0.0001 for new runs")
     parser.add_argument("--rollback-patience", type=int, default=None,
                         help="Validation checks without improvement before restoring best weights; default 5, 0 disables")
     parser.add_argument("--rollback-lr-factor", type=float, default=None,
-                        help="Multiply learning rate after rollback; default 1.0 keeps it unchanged")
+                        help="Multiply learning rate after rollback; default 0.8 for new runs")
+    parser.add_argument("--rollback-noise", type=float, default=None,
+                        help="Maximum relative weight perturbation after rollback; default 0.05")
+    parser.add_argument("--rollback-noise-factor", type=float, default=None,
+                        help="Multiply perturbation strength after each rollback; default 0.8")
     parser.add_argument("--rollback-max", type=int, default=None,
                         help="Maximum rollbacks; default 0 allows rollbacks until epoch budget ends")
     parser.add_argument("--seed", type=int, default=42)
@@ -407,6 +416,8 @@ def main(argv=None):
         raise ValueError("Checkpoint interval must be finite and nonnegative")
     if not np.isfinite(args.learning_rate) or args.learning_rate <= 0:
         raise ValueError("Learning rate must be positive and finite")
+    if args.weight_decay is not None and (not np.isfinite(args.weight_decay) or args.weight_decay < 0):
+        raise ValueError("Weight decay must be finite and nonnegative")
     if args.rollback_patience is not None and args.rollback_patience < 0:
         raise ValueError("Rollback patience must be nonnegative")
     if args.rollback_lr_factor is not None and (not np.isfinite(args.rollback_lr_factor)
@@ -414,6 +425,11 @@ def main(argv=None):
         raise ValueError("Rollback learning-rate factor must be in (0, 1]")
     if args.rollback_max is not None and args.rollback_max < 0:
         raise ValueError("Maximum rollbacks must be nonnegative")
+    if args.rollback_noise is not None and (not np.isfinite(args.rollback_noise) or not 0 <= args.rollback_noise <= 1):
+        raise ValueError("Rollback noise must be in [0, 1]")
+    if args.rollback_noise_factor is not None and (not np.isfinite(args.rollback_noise_factor)
+                                                   or not 0 < args.rollback_noise_factor <= 1):
+        raise ValueError("Rollback noise factor must be in (0, 1]")
     if args.resume and args.init_weights:
         raise ValueError("Choose either --resume (continue run) OR --init-weights (new run)")
     if args.resume and args.config:
@@ -454,6 +470,10 @@ def main(argv=None):
         for key in ("train_fraction", "batch_size", "train_limit", "fixed_subset", "val_limit", "no_validation"):
             if saved_options.get(key) != getattr(args, key):
                 raise ValueError(f"Resume requires the original {key}={saved_options.get(key)}")
+        if args.weight_decay is None:
+            args.weight_decay = saved_options.get("weight_decay", 0.0)
+        elif args.weight_decay != saved_options.get("weight_decay", 0.0):
+            raise ValueError("Resume requires the original weight_decay")
         # Exact in-epoch resume requires identical image ordering and subset.
         if progress:
             if progress["seen"] % args.batch_size and progress["seen"] != progress["total"]:
@@ -461,6 +481,9 @@ def main(argv=None):
     else:
         config = json.loads(args.config.read_text(encoding="utf-8")) if args.config else DEFAULT_CONFIG
         loss_config, seed, completed, progress, best_val, saved_state = dict(LOSS_DEFAULTS), args.seed, 0, None, None, None
+
+    if args.weight_decay is None:
+        args.weight_decay = 1.e-4
 
     if saved_state:
         state = RollbackState(**saved_state)
@@ -470,6 +493,10 @@ def main(argv=None):
             state.lr_factor = args.rollback_lr_factor
         if args.rollback_max is not None:
             state.max_rollbacks = args.rollback_max
+        if args.rollback_noise is not None:
+            state.noise_strength = args.rollback_noise
+        if args.rollback_noise_factor is not None:
+            state.noise_factor = args.rollback_noise_factor
     else:
         best_epoch = None
         best_path = args.output / "best.npz"
@@ -483,8 +510,10 @@ def main(argv=None):
         state = RollbackState(
             learning_rate=args.learning_rate,
             patience=5 if args.rollback_patience is None else args.rollback_patience,
-            lr_factor=1.0 if args.rollback_lr_factor is None else args.rollback_lr_factor,
+            lr_factor=0.8 if args.rollback_lr_factor is None else args.rollback_lr_factor,
             max_rollbacks=0 if args.rollback_max is None else args.rollback_max,
+            noise_strength=0.05 if args.rollback_noise is None else args.rollback_noise,
+            noise_factor=0.8 if args.rollback_noise_factor is None else args.rollback_noise_factor,
             best_val=best_val, best_epoch=best_epoch,
             branch_start=(best_epoch + 1 if best_epoch is not None else completed + 1))
     if args.resume and state.best_val is not None and not (args.output / "best.npz").is_file():
@@ -543,7 +572,8 @@ def main(argv=None):
     started = time.monotonic()
     options={"train_limit":args.train_limit,"fixed_subset":args.fixed_subset,
              "train_fraction":args.train_fraction,"batch_size":args.batch_size,
-             "val_limit":args.val_limit,"no_validation":args.no_validation}
+             "val_limit":args.val_limit,"no_validation":args.no_validation,
+             "weight_decay":args.weight_decay}
     latest=args.output/"latest.npz"
     progress_csv=args.output/"progress.csv"
     events_csv=args.output/"rollback_events.csv"
@@ -573,7 +603,9 @@ def main(argv=None):
           f"validation={'on' if val else 'off'}; "
           f"augmentation={config.get('augmentation') or 'off'}; "
           f"rollback after {state.patience} validation misses "
-          f"(LR factor {state.lr_factor:g}, max {state.max_rollbacks or 'unlimited'})",flush=True)
+          f"(LR factor {state.lr_factor:g}, noise {state.noise_strength:g}, "
+          f"noise factor {state.noise_factor:g}, max {state.max_rollbacks or 'unlimited'}); "
+          f"weight decay={args.weight_decay:g}",flush=True)
     epoch = progress["epoch"] if progress else completed+1
     stop_epoch = completed+args.epochs
     last_progress=progress
@@ -588,7 +620,8 @@ def main(argv=None):
                                   checkpoint_seconds=args.checkpoint_seconds,
                                   checkpoint_callback=checkpoint,resume_progress=last_progress,
                                   progress_callback=log_progress,prefetch_batches=args.prefetch_batches,
-                                  augmentation=config.get("augmentation"))
+                                  augmentation=config.get("augmentation"),
+                                  weight_decay=args.weight_decay)
             last_progress=None
             append_metrics(args.output/"metrics.csv",epoch,"train",metrics)
             print(f"[EPOCH] {epoch} training mean loss={metrics['total']:.5f}",flush=True)
@@ -612,11 +645,14 @@ def main(argv=None):
                         best_path = args.output / "best.npz"
                         load_checkpoint(best_path, model)
                         event = state.rolled_back(epoch)
+                        perturb_filters(filter_objects(model), event["noise_strength"], seed,
+                                        state.rollbacks)
                         rolled_back = True
                         print(f"[ROLLBACK] validation missed {state.patience} times; "
                               f"restored epoch {event['best_epoch']} weights at epoch {epoch}; "
                               f"learning rate {event['learning_rate_before']:g} -> "
-                              f"{event['learning_rate_after']:g}", flush=True)
+                              f"{event['learning_rate_after']:g}; "
+                              f"weight/bias perturbation up to {100*event['noise_strength']:.3g}%", flush=True)
                     checkpoint(epoch)
                     if rolled_back:
                         write_events(events_csv, state.events)

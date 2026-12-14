@@ -2,6 +2,7 @@ import numpy as np
 import csv
 
 from detectionLoss import DetectionLoss
+from filter import Filter
 from trainer import add_csv_columns, append_metrics, sample_indices, split_indices, summarize_metrics, train_epoch, validate_epoch
 
 
@@ -70,6 +71,16 @@ def test_training_applies_mean_gradient_per_complete_batch():
     np.testing.assert_allclose(model.updates, [np.mean(values[:2]), np.mean(values[2:4]), values[4]])
     assert saves == [2, 4, 5]
     assert metrics["total"] == 3
+
+
+def test_weight_decay_shrinks_weights_but_not_biases():
+    f = Filter(1, rng=np.random.default_rng(2))
+    f.weights = np.ones_like(f.weights)
+    f.bias = np.float32(2)
+    f.zero_grad()
+    f.step(.1, .2)
+    np.testing.assert_allclose(f.weights, .98)
+    assert f.bias == 2
 
 
 def test_validation_shuffles_order_and_averages_all_images():

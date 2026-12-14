@@ -67,7 +67,7 @@ class LayerStack:
             if hasattr(layer, 'zero_grad'):
                 layer.zero_grad()
 
-    def step(self, learning_rate):
+    def step(self, learning_rate, weight_decay=0.0):
         for layer in self.layers:
             if hasattr(layer, 'step'):
-                layer.step(learning_rate)
+                layer.step(learning_rate, weight_decay)

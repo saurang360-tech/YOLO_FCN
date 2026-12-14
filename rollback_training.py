@@ -2,20 +2,25 @@
 
 import csv
 from pathlib import Path
+import numpy as np
 
 
 EVENT_FIELDS = ("trigger_epoch", "best_epoch", "start_epoch", "end_epoch",
-                "best_val", "learning_rate_before", "learning_rate_after")
+                "best_val", "learning_rate_before", "learning_rate_after",
+                "noise_strength")
 
 
 class RollbackState:
     def __init__(self, *, learning_rate, patience=5, lr_factor=1.0, max_rollbacks=0,
+                 noise_strength=0.05, noise_factor=0.8,
                  best_val=None, best_epoch=None, misses=0, rollbacks=0,
                  branch_start=1, events=None):
         self.learning_rate = float(learning_rate)
         self.patience = int(patience)
         self.lr_factor = float(lr_factor)
         self.max_rollbacks = int(max_rollbacks)
+        self.noise_strength = float(noise_strength)
+        self.noise_factor = float(noise_factor)
         self.best_val = best_val
         self.best_epoch = best_epoch
         self.misses = int(misses)
@@ -26,6 +31,7 @@ class RollbackState:
     def to_dict(self):
         return {name: getattr(self, name) for name in (
             "learning_rate", "patience", "lr_factor", "max_rollbacks",
+            "noise_strength", "noise_factor",
             "best_val", "best_epoch", "misses", "rollbacks", "branch_start", "events")}
 
     def improved(self, epoch, value):
@@ -45,18 +51,36 @@ class RollbackState:
 
     def rolled_back(self, epoch):
         before = self.learning_rate
+        noise_strength = self.noise_strength
         self.learning_rate *= self.lr_factor
+        self.noise_strength *= self.noise_factor
         event = {
             "trigger_epoch": int(epoch), "best_epoch": self.best_epoch,
             "start_epoch": self.branch_start, "end_epoch": int(epoch),
             "best_val": self.best_val, "learning_rate_before": before,
             "learning_rate_after": self.learning_rate,
+            "noise_strength": noise_strength,
         }
         self.events.append(event)
         self.rollbacks += 1
         self.misses = 0
         self.branch_start = int(epoch) + 1
         return event
+
+
+def perturb_filters(filters, strength, seed, rollback_number):
+    """Jitter restored weights by at most strength; move zero biases too."""
+    if strength <= 0:
+        return
+    rng = np.random.default_rng(np.random.SeedSequence([seed, rollback_number, 2026]))
+    for f in filters:
+        weights = f.weights
+        noise = rng.uniform(-strength, strength, size=weights.shape).astype(np.float32)
+        weights += weights * f.xp.asarray(noise)
+        # An initially zero bias needs a scale, or it can never be explored.
+        rms = float(f.xp.sqrt(f.xp.mean(weights * weights)))
+        bias = float(f.bias)
+        f.bias = np.float32(bias + rng.uniform(-strength, strength) * max(abs(bias), rms))
 
 
 def write_events(path, events):
