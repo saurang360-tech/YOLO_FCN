@@ -27,6 +27,7 @@ from matplotlib.widgets import Button, CheckButtons, Slider, TextBox
 import numpy as np
 
 from array_backend import to_numpy
+from prediction_decoding import decode_candidates
 from trainer import load_checkpoint, make_network, read_checkpoint, split_indices
 from vocDataset import VOCDataset, VOC_CLASSES
 
@@ -81,65 +82,14 @@ def rgb_hwc(sample):
     return np.clip(img, 0, 255).astype(np.uint8)
 
 
-def sigmoid(z):
-    z = np.asarray(z, dtype=np.float64)
-    return np.exp(-np.logaddexp(0., -z))
-
-
 def decode_predictions(raw, image_size, *, threshold=0.25, max_candidates=100):
-    """Decode one-box-per-cell predictions in the exact DetectionLoss convention.
-
-    Returns list of dicts with class_id, objectness, class_probability,
-    confidence, box=(xmin,ymin,xmax,ymax), row, col.
-    Coordinates are clipped to visible image; invalid/zero-area boxes are skipped.
-    Uses raw linear box predictions and does NOT apply sigmoid to box offsets.
-    """
-    raw = np.asarray(raw)
-    if raw.ndim != 3 or raw.shape[0] < 6 or raw.shape[1] != raw.shape[2]:
-        raise ValueError("Expected (5 + C, S, S) prediction tensor")
-    if not np.isfinite(raw).all():
-        raise ValueError("Predictions contain NaN or infinity")
-    h, w = image_size
-    if h <= 0 or w <= 0 or not 0 <= threshold <= 1 or max_candidates <= 0:
-        raise ValueError("Invalid size, threshold, or candidate limit")
-    s = raw.shape[1]
-    objectness = sigmoid(raw[0])
-    logits = raw[5:].astype(np.float64)
-    logits -= logits.max(axis=0, keepdims=True)
-    e = np.exp(logits)
-    probabilities = e / e.sum(axis=0, keepdims=True)
-    classes = probabilities.argmax(axis=0)
-    class_probs = probabilities.max(axis=0)
-    confidence = objectness * class_probs
-
-    flat_confidence = confidence.ravel()
-    candidates = np.flatnonzero(flat_confidence >= threshold)
-    # Stable sorting preserves row-major order for equal confidence scores.
-    best = candidates[np.argsort(-flat_confidence[candidates], kind="stable")]
-    detections = []
-    for flat in best[:max_candidates]:
-        row, col = divmod(int(flat), s)
-        offset_x, offset_y, bw, bh = map(float, raw[1:5, row, col])
-        cx = (col + offset_x) * w / s
-        cy = (row + offset_y) * h / s
-        width = bw * w
-        height = bh * h
-        x0 = float(np.clip(cx-width/2, 0, w))
-        y0 = float(np.clip(cy-height/2, 0, h))
-        x1 = float(np.clip(cx+width/2, 0, w))
-        y1 = float(np.clip(cy+height/2, 0, h))
-        if x1 <= x0 or y1 <= y0:
-            continue
-        detections.append({
-            "class_id": int(classes[row, col]),
-            "objectness": float(objectness[row, col]),
-            "class_probability": float(class_probs[row, col]),
-            "confidence": float(confidence[row, col]),
-            "box": (x0, y0, x1, y1),
-            "row": row,
-            "col": col,
-        })
-    return detections
+    """Decode boxes for the viewer, applying its confidence and candidate limits."""
+    candidates = decode_candidates(raw, image_size, threshold=threshold, max_candidates=max_candidates)
+    return [
+        {"class_id": int(label), "objectness": float(obj), "class_probability": float(prob),
+         "confidence": float(score), "box": tuple(box), "row": int(row), "col": int(col)}
+        for box, label, score, obj, prob, row, col in zip(*candidates, strict=True)
+    ]
 
 
 def box_iou(a, b):

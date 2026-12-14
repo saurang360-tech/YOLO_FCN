@@ -31,6 +31,7 @@ import numpy as np
 from augmentation import augment_sample, validate_augmentation
 from array_backend import to_numpy
 from detectionLoss import DetectionLoss
+from detection_metrics import DETECTION_COLUMNS, VOCDetectionMetrics
 from layerStack import LayerStack
 from rollback_training import RollbackState, compact_progress, perturb_filters, write_events
 from vocDataset import VOCDataset
@@ -216,7 +217,7 @@ def append_metrics(path, epoch, phase, metrics):
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     new = not path.exists() or path.stat().st_size == 0
-    columns = ["epoch", "phase", *METRICS, "class_error_pct"]
+    columns = ["epoch", "phase", *METRICS, "class_error_pct", *DETECTION_COLUMNS]
     if not new:
         with path.open(newline="", encoding="utf-8") as handle:
             columns = next(csv.reader(handle))
@@ -225,7 +226,7 @@ def append_metrics(path, epoch, phase, metrics):
         if new:
             writer.writeheader()
         values = {"epoch": epoch, "phase": phase, **metrics}
-        writer.writerow({key: values.get(key, 0.) for key in columns})
+        writer.writerow({key: values.get(key, "" if key in DETECTION_COLUMNS else 0.) for key in columns})
         handle.flush()
 
 
@@ -343,14 +344,19 @@ def train_epoch(model, ds, loss_fn, *, epoch, seed, limit, fixed_subset,
     return summarize_metrics(sums, total)
 
 
-def validate_epoch(model, ds, loss_fn, *, epoch, limit, seed, log_every, batch_size=25, prefetch_batches=0):
+def validate_epoch(model, ds, loss_fn, *, epoch, limit, seed, log_every, batch_size=25,
+                   prefetch_batches=0, detection_metrics=None):
     indices = sample_indices(len(ds), limit, seed + 1_000_000, epoch, False)
     totals = {}
     started = time.monotonic()
     seen = 0
     for samples in load_batches(ds, indices, batch_size, prefetch_batches):
         images = np.stack([sample["image"] for sample in samples])
-        batch_metrics, _ = loss_fn.batch(model.forward(images, cache=False), samples, xp=model.xp)
+        predictions = model.forward(images, cache=False)
+        batch_metrics, _ = loss_fn.batch(predictions, samples, xp=model.xp)
+        if detection_metrics is not None:
+            for prediction, sample in zip(to_numpy(predictions), samples, strict=True):
+                detection_metrics.update(prediction, sample)
         for metrics in batch_metrics:
             for k in METRICS:
                 totals[k] = totals.get(k,0.) + float(metrics.get(k,0.))
@@ -359,7 +365,10 @@ def validate_epoch(model, ds, loss_fn, *, epoch, limit, seed, log_every, batch_s
                 print(f"[VAL] epoch={epoch} image={seen}/{len(indices)} "
                       f"loss={metrics['total']:.4f} avg={totals['total']/seen:.4f} "
                       f"elapsed={time.monotonic()-started:.1f}s", flush=True)
-    return summarize_metrics(totals, len(indices))
+    metrics = summarize_metrics(totals, len(indices))
+    if detection_metrics is not None:
+        metrics.update(detection_metrics.summarize())
+    return metrics
 
 
 def parse_args(argv=None):
@@ -580,7 +589,7 @@ def main(argv=None):
     val = None if args.no_validation else CachedDataset(IndexedDataset(dataset, val_indices),args.cache_images)
     loss_fn=DetectionLoss(num_classes=config["num_classes"],**loss_config)
     args.output.mkdir(parents=True,exist_ok=True)
-    add_csv_columns(args.output/"metrics.csv", [*METRICS, "class_error_pct"])
+    add_csv_columns(args.output/"metrics.csv", [*METRICS, "class_error_pct", *DETECTION_COLUMNS])
     add_csv_columns(args.output/"progress.csv", ["class_error_pct"])
     (args.output/"config.json").write_text(json.dumps(config,indent=2)+"\n",encoding="utf-8")
     started = time.monotonic()
@@ -644,11 +653,14 @@ def main(argv=None):
             if val and (epoch % args.validate_every == 0 or epoch == stop_epoch):
                 val_metrics=validate_epoch(model,val,loss_fn,epoch=epoch,
                                            limit=args.val_limit,seed=seed,log_every=args.log_every,
-                                           batch_size=args.batch_size,prefetch_batches=args.prefetch_batches)
+                                           batch_size=args.batch_size,prefetch_batches=args.prefetch_batches,
+                                           detection_metrics=VOCDetectionMetrics())
                 if val_metrics is not None:
                     append_metrics(args.output/"metrics.csv",epoch,"val",val_metrics)
                     value=val_metrics["total"]
-                    print(f"[VAL] epoch={epoch} mean total loss={value:.5f}",flush=True)
+                    map50 = val_metrics["map50"]
+                    map_text = f"{map50:.4f}" if map50 is not None else "n/a"
+                    print(f"[VAL] epoch={epoch} mean total loss={value:.5f} mAP@0.5={map_text}", flush=True)
                     rolled_back = False
                     if state.improved(epoch, value):
                         save_checkpoint(args.output/"best.npz",model,config,loss_config,

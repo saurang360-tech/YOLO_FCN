@@ -233,8 +233,24 @@ under the run's `sample_cache` directory, which does not enter Git.
 | `config.json` | The architecture used by the run. |
 | `latest.npz` | Most recent saved model and training position. |
 | `best.npz` | Model with the lowest recorded validation loss. Produced when validation runs. |
-| `metrics.csv` | Per-epoch training and validation loss, class error percentage, and grid assignment counts. |
+| `metrics.csv` | Per-epoch loss, class error, grid assignment counts, and validation `map50` and `ap50_<class>` scores. |
 | `progress.csv` | Training loss and class error progress at the configured logging interval. Read by the live plot. |
+
+### Detection mAP
+
+Each validation pass reports **VOC-style mAP at IoU 0.5** and writes AP for
+each class to `metrics.csv`. Values range from zero to one. AP integrates
+the interpolated precision-recall curve over detections ranked by confidence.
+Each detection can match one box of the same class, and duplicate matches
+count as false positives. Difficult annotations are ignored, and classes
+without non-difficult ground truth in the evaluated images have blank AP.
+
+Evaluation uses all valid decoded boxes from the selected validation images,
+before NMS or the viewer's confidence and display limits. It uses the
+resized image's box coordinates and all its original annotations, including
+objects that share a training grid cell. Use `--val-limit 0` to evaluate the
+full holdout for comparisons across epochs. `best.npz` still tracks the lowest
+validation loss.
 
 ### Resume or train from saved weights
 
