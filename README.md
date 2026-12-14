@@ -47,13 +47,32 @@ held-out images. The dataset split is shared; initialization, training order
 and augmentation streams differ by member. A recipient keeps its seed,
 epoch/schedule and history after copying, so it can diverge from its donor.
 
-Only **one network is resident on the GPU**. Members are time-sliced using the
-existing trainer and shared bounded sample/prefetch caches; population size
-does not multiply GPU activation memory. This does not make six models train
-in the time of one: total training work grows with population size. Training,
-loss, augmentation and decay settings inherit `ExperimentConfig`; population
-settings can override them. This wrapper uses population replacement in place
-of member-local rollback/noise, keeping all members on a common epoch timeline.
+`MAX_ACTIVE_MEMBERS = 3` allows up to three **concurrent worker processes**.
+Each worker has its own CUDA network, cuDNN workspace, loader and bounded RAM
+cache. Idle workers take the next waiting member, cascading the six-member
+population through the active workers. This overlaps CPU preparation and GPU
+work rather than running one member at a time. Spawned processes keep CUDA
+state isolated; only the coordinator writes population state. Set the cap to
+1 for the serial fallback. Worker concurrency does not change gradient
+averaging, loss, model architecture or the synchronized selection barrier.
+
+Workers are admitted gradually after warming the real batch shape. Admission
+requires the configured GPU allocation budget, context allowance and free-memory
+reserve. The defaults cap each worker's CuPy pool at 3072 MiB, allow another
+768 MiB for context/library overhead and reserve 768 MiB of free GPU memory.
+On this 8 GB GPU the eight-layer model will generally admit fewer than the
+three-worker cap; these are configurable limits, not a guaranteed memory-usage
+prediction. The coordinator monitors total GPU utilization and temperature,
+pauses its workers at 74°C until 65°C or below after at least 30 seconds, and
+also takes cooling breaks after 120 seconds of work. Duty-cycle feedback targets
+approximately 75% average utilization; instantaneous readings can be higher.
+It pauses only its own workers. Runtime samples are saved in
+`population_resources.csv`, and worker/job events in `population_workers.jsonl`.
+Parallelism is verified, but no end-to-end speedup factor is claimed.
+
+Training, loss, augmentation and decay settings inherit `ExperimentConfig`;
+population settings can override them. This wrapper uses population replacement
+in place of member-local rollback/noise, keeping members on a common epoch timeline.
 The normal `trainer.py` behavior and CPU calculations are unchanged. Experimental
 loss changes are not enabled by this addition; they can be applied to the shared
 loss implementation or supplied through `PopulationRunner`'s loss factory.
@@ -72,7 +91,9 @@ folders are protected. `population.sqlite` is the authoritative resume state:
 it stores member positions, scores, lineage, training settings, metrics and
 atomic replacement events. Resume uses its saved settings and verifies the
 image list/order. Immutable NPZ checkpoints are written before committing state;
-obsolete private checkpoints are pruned only after commit. Exported
+obsolete private checkpoints are pruned only after commit. In-flight worker
+checkpoints are protected until acknowledged; interruption stops workers before
+removing uncommitted files. Exported
 `member_00/metrics.csv`, `member_00/config.json` and `member_00/latest.npz`
 (and corresponding folders for other members) refresh at validation barriers
 and on a clean stop. These individual weight exports are for inference;

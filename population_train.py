@@ -4,7 +4,8 @@
     python population_train.py path/to/initial_weights.npz
     python population_train.py runs/population_voc0712/population.sqlite
 
-Members train independently and share one device network and bounded data cache.
+Members train in bounded concurrent processes, with one network per worker.
+The serial fallback shares one network. Only the coordinator writes SQLite.
 SQLite commits reference immutable checkpoints: an interrupted replacement either
 commits the entire new population or leaves the previous population recoverable.
 No background population starts merely by importing or installing this module.
@@ -44,10 +45,23 @@ def settings_snapshot(settings):
 
 def validate_settings(options):
     for key in ('POPULATION_SIZE', 'SELECT_EVERY_VALIDATIONS', 'TOTAL_EPOCHS',
-                'BATCH_SIZE', 'VALIDATE_EVERY_EPOCHS'):
+                'BATCH_SIZE', 'VALIDATE_EVERY_EPOCHS', 'MAX_ACTIVE_MEMBERS',
+                'GPU_MEMORY_PER_WORKER_MIB', 'GPU_MEMORY_RESERVE_MIB', 'GPU_CONTEXT_OVERHEAD_MIB'):
         value = options[key]
         if isinstance(value, bool) or not isinstance(value, int) or value < 1:
             raise ValueError(f'{key} must be a positive integer')
+    if options['MAX_ACTIVE_MEMBERS'] > options['POPULATION_SIZE']:
+        raise ValueError('MAX_ACTIVE_MEMBERS cannot exceed POPULATION_SIZE')
+    for key in ('TARGET_GPU_UTILIZATION','GPU_RESUME_TEMPERATURE','GPU_PAUSE_TEMPERATURE',
+                'GPU_WORK_SECONDS','GPU_COOL_SECONDS'):
+        if not isinstance(options[key],(int,float)) or not math.isfinite(options[key]):
+            raise ValueError(f'{key} must be finite')
+    if not 0 < options['TARGET_GPU_UTILIZATION'] <= 100:
+        raise ValueError('TARGET_GPU_UTILIZATION must be in (0, 100]')
+    if not 0 < options['GPU_RESUME_TEMPERATURE'] < options['GPU_PAUSE_TEMPERATURE']:
+        raise ValueError('GPU resume temperature must be lower than pause temperature')
+    if min(options['GPU_WORK_SECONDS'], options['GPU_COOL_SECONDS']) <= 0:
+        raise ValueError('GPU work/cool seconds must be positive')
     if options['POPULATION_SIZE'] < 3:
         raise ValueError('POPULATION_SIZE must be at least 3')
     fraction = options['REPLACE_FRACTION']
@@ -192,6 +206,10 @@ class PopulationRunner:
             self.output.mkdir(parents=True, exist_ok=True)
             self.store = PopulationStore(self.output/'population.sqlite')
             self.state = None
+        # Older serial population databases retain their original execution mode.
+        for key, value in settings_snapshot(PopulationConfig).items():
+            if key not in options:
+                options[key] = 1 if key == 'MAX_ACTIVE_MEMBERS' else value
         validate_settings(options)
         self.options = options
         self.device = 'cuda' if options['ENABLE_CUDA'] else 'cpu'
@@ -201,9 +219,12 @@ class PopulationRunner:
                   json.loads(Path(options['MODEL_CONFIG']).read_text()))
         config = copy.deepcopy(config)
         config['augmentation'] = options['AUGMENTATION'] if options['ENABLE_AUGMENTATION'] else {}
-        self.model = make_network(config, options['SEED'], device=self.device)
+        self.parallel = options['MAX_ACTIVE_MEMBERS'] > 1
+        self.model = make_network(config, options['SEED'], device='cpu' if self.parallel else self.device)
         if self.initial_weights and not self.state: load_checkpoint(self.initial_weights, self.model)
+        self.worker_dataset = dataset
         factory = loss_factory or DetectionLoss
+        self.loss_factory = factory
         self.loss_name = f'{factory.__module__}.{factory.__qualname__}'
         if self.state and self.state.get('loss_factory') != self.loss_name:
             raise ValueError('Resume requires the same loss factory as the saved population')
@@ -250,7 +271,7 @@ class PopulationRunner:
                 self.state['members'].append(member)
             self._commit()
             (self.output/'population_config.json').write_text(json.dumps(options, indent=2)+'\n')
-        print(f"[POPULATION] {options['POPULATION_SIZE']} independent members; one resident {self.device} network; "
+        print(f"[POPULATION] {options['POPULATION_SIZE']} independent members; up to {options['MAX_ACTIVE_MEMBERS']} concurrent {self.device} workers; "
               f"rank={options['RANK_BY']}; replace worst {int(options['POPULATION_SIZE']*options['REPLACE_FRACTION'])} "
               f"every {options['SELECT_EVERY_VALIDATIONS']} validations", flush=True)
 
@@ -263,7 +284,8 @@ class PopulationRunner:
 
     def _commit(self, **kwargs):
         self.store.commit(self.state, **kwargs)
-        self.store.prune(self.state)
+        if not getattr(self, '_workers_running', False):
+            self.store.prune(self.state)
 
     def _validate_member(self, member, epoch):
         # Identical fixed held-out subset/order for every member and generation.
@@ -273,6 +295,9 @@ class PopulationRunner:
              prefetch_batches=self.options['PREFETCH_BATCHES'] if self.options['ENABLE_PREFETCH'] else 0,
              display_epoch=epoch,
              detection_metrics=make_detection_metrics(self.device) if self.options['ENABLE_DETECTION_METRICS'] else None)
+        self._record_validation(member, epoch, values)
+
+    def _record_validation(self, member, epoch, values):
         if not values or any(not math.isfinite(float(v)) for v in values.values()):
             raise FloatingPointError('Nonfinite population validation metrics')
         score = values['total' if self.options['RANK_BY']=='loss' else 'map50']
@@ -317,6 +342,9 @@ class PopulationRunner:
 
     def run(self):
         try:
+            if self.parallel:
+                from population_parallel import ParallelPopulation
+                return ParallelPopulation(self).run()
             while self.state['round'] <= self.options['TOTAL_EPOCHS']:
                 epoch = self.state['round']
                 validate = epoch % self.options['VALIDATE_EVERY_EPOCHS']==0 or epoch==self.options['TOTAL_EPOCHS']
@@ -367,11 +395,13 @@ def main(argv=None):
                 row=connection.execute('SELECT payload FROM manifest WHERE id=1').fetchone()
                 if not row:raise ValueError('Population has no committed state')
                 saved=json.loads(row[0]);options=saved['options'];config=saved['config']
+                for key,value in settings_snapshot(PopulationConfig).items():
+                    if key not in options:options[key]=1 if key=='MAX_ACTIVE_MEMBERS' else value
         else:
             config=read_checkpoint(args.checkpoint)['config'] if args.checkpoint else json.loads(Path(options['MODEL_CONFIG']).read_text())
         validate_settings(options)
         model=make_network(config,options['SEED'],device='cuda' if options['ENABLE_CUDA'] else 'cpu')
-        print(f"Population: {options['POPULATION_SIZE']}, one resident network, output={model.output_shape}, rank={options['RANK_BY']}")
+        print(f"Population: {options['POPULATION_SIZE']}, up to {options['MAX_ACTIVE_MEMBERS']} concurrent workers, output={model.output_shape}, rank={options['RANK_BY']}")
         return
     initial=None if resume else args.checkpoint
     PopulationRunner(resume=resume,initial_weights=initial).run()

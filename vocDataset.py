@@ -6,6 +6,7 @@ DetectionLoss assigns these boxes to grid cells during training.
 """
 from pathlib import Path
 import hashlib
+import uuid
 import xml.etree.ElementTree as ET
 
 import numpy as np
@@ -139,7 +140,9 @@ class VOCDataset:
             'size': (new_h, new_w),
         }
         if cache_path is not None:
-            temporary = cache_path.with_name(cache_path.name + '.tmp')
+            # Workers can decode the same image concurrently. Unique temporary
+            # names keep one writer from renaming another writer's open file.
+            temporary = cache_path.with_name(cache_path.name + '.' + uuid.uuid4().hex + '.tmp')
             with temporary.open('wb') as handle:
                 np.savez(handle, image=image_uint8, boxes=sample['boxes'], labels=sample['labels'],
                          difficult=sample['difficult'], truncated=sample['truncated'],

@@ -48,6 +48,7 @@ def settings(tmp_path,epochs=2,cadence=1):
     path=tmp_path/'model.json';path.write_text(json.dumps(config))
     class Tiny(PopulationConfig):
         ENABLE_CUDA=False
+        MAX_ACTIVE_MEMBERS=1
         MODEL_CONFIG=path
         OUTPUT=tmp_path/'run'
         POPULATION_SIZE=3
@@ -209,3 +210,122 @@ def test_dry_run_creates_no_output_and_resume_uses_saved_settings(tmp_path,monke
     assert store.read()['round']==1
     assert store.connection.execute('SELECT COUNT(*) FROM metrics').fetchone()[0]==0
     store.close()
+
+
+class SlowTinyDataset(TinyDataset):
+    def __getitem__(self,index):
+        import time
+        time.sleep(.05)
+        return super().__getitem__(index)
+
+
+def test_parallel_jobs_overlap_and_match_serial_weights(tmp_path):
+    serial=tmp_path/'serial';serial.mkdir()
+    config=settings(serial,epochs=2);p.PopulationRunner(config,dataset=SlowTinyDataset()).run()
+    parallel=tmp_path/'parallel';parallel.mkdir()
+    base=settings(parallel,epochs=2)
+    class Parallel(base):MAX_ACTIVE_MEMBERS=2
+    runner=p.PopulationRunner(Parallel,dataset=SlowTinyDataset());runner.run()
+    events=[json.loads(line) for line in (Parallel.OUTPUT/'population_workers.jsonl').read_text().splitlines()]
+    assert len({e['pid'] for e in events if e['kind']=='worker_started'})==2
+    assert next(e for e in events if e['kind']=='finished')['maximum_overlapping_jobs']==2
+    a=p.PopulationStore(config.OUTPUT/'population.sqlite');b=p.PopulationStore(Parallel.OUTPUT/'population.sqlite')
+    for ma,mb in zip(a.read()['members'],b.read()['members']):
+        with np.load(config.OUTPUT/ma['checkpoint']) as wa,np.load(Parallel.OUTPUT/mb['checkpoint']) as wb:
+            for key in wa.files:
+                if key!='metadata':np.testing.assert_array_equal(wa[key],wb[key])
+    assert a.connection.execute('SELECT member,epoch,phase,payload FROM metrics ORDER BY member,epoch,phase').fetchall()==b.connection.execute('SELECT member,epoch,phase,payload FROM metrics ORDER BY member,epoch,phase').fetchall()
+    assert len(list((Parallel.OUTPUT/'weights').glob('*.npz')))<=4
+    a.close();b.close()
+
+
+def test_resource_admission_and_invalid_parallel_settings(tmp_path):
+    from population_parallel import GPUResources
+    options=p.settings_snapshot(PopulationConfig);resources=GPUResources(options)
+    assert resources.admits(dict(total=8192,used=1000))
+    assert not resources.admits(dict(total=8192,used=7000))
+    for key,value in [('MAX_ACTIVE_MEMBERS',0),('MAX_ACTIVE_MEMBERS',7),
+                      ('GPU_RESUME_TEMPERATURE',80),('TARGET_GPU_UTILIZATION',101)]:
+        changed=copy.deepcopy(options);changed[key]=value
+        with pytest.raises(ValueError):p.validate_settings(changed)
+
+
+def test_parallel_interruption_preserves_committed_batches(tmp_path):
+    base=settings(tmp_path,epochs=1)
+    class Parallel(base):MAX_ACTIVE_MEMBERS=2
+    runner=p.PopulationRunner(Parallel,dataset=SlowTinyDataset())
+    commit=runner._commit
+    def interrupt(**kwargs):
+        commit(**kwargs)
+        if any(m['progress'] for m in runner.state['members']):raise KeyboardInterrupt
+    runner._commit=interrupt
+    with pytest.raises(KeyboardInterrupt):runner.run()
+    store=p.PopulationStore(Parallel.OUTPUT/'population.sqlite')
+    state=store.read();assert any(m['progress'] for m in state['members'])
+    assert all((Parallel.OUTPUT/m['checkpoint']).exists() for m in state['members']);store.close()
+    p.PopulationRunner(Parallel,resume=Parallel.OUTPUT/'population.sqlite',dataset=SlowTinyDataset()).run()
+    store=p.PopulationStore(Parallel.OUTPUT/'population.sqlite')
+    assert store.read()['round']==2
+    assert store.connection.execute('SELECT COUNT(*) FROM metrics').fetchone()[0]==6
+    store.close()
+
+
+def test_two_cuda_workers_overlap(tmp_path):
+    cp=pytest.importorskip('cupy')
+    try:
+        if not cp.cuda.runtime.getDeviceCount():pytest.skip('CUDA unavailable')
+    except cp.cuda.runtime.CUDARuntimeError:pytest.skip('CUDA unavailable')
+    base=settings(tmp_path,epochs=3)
+    class ParallelCUDA(base):
+        ENABLE_CUDA=True
+        MAX_ACTIVE_MEMBERS=2
+        CACHE_IMAGES=0
+    runner=p.PopulationRunner(ParallelCUDA,dataset=SlowTinyDataset());runner.run()
+    events=[json.loads(line) for line in (ParallelCUDA.OUTPUT/'population_workers.jsonl').read_text().splitlines()]
+    assert next(e for e in events if e['kind']=='finished')['maximum_overlapping_jobs']==2
+    store=p.PopulationStore(ParallelCUDA.OUTPUT/'population.sqlite')
+    assert store.read()['round']==4
+    assert store.connection.execute('SELECT COUNT(*) FROM metrics').fetchone()[0]==18
+    store.close()
+
+
+def test_shared_decoded_cache_concurrent_writers(tmp_path,monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    import threading
+    from PIL import Image
+    import vocDataset
+    root=tmp_path/'VOC'
+    for name in ['ImageSets/Main','JPEGImages','Annotations']:(root/name).mkdir(parents=True)
+    (root/'ImageSets/Main/trainval.txt').write_text('one\n')
+    Image.fromarray(np.zeros((8,8,3),np.uint8)).save(root/'JPEGImages/one.jpg')
+    (root/'Annotations/one.xml').write_text('<annotation><object><name>cat</name><bndbox><xmin>1</xmin><ymin>1</ymin><xmax>6</xmax><ymax>6</ymax></bndbox></object></annotation>')
+    dataset=vocDataset.VOCDataset(root,split='trainval',cache_dir=tmp_path/'cache')
+    save=vocDataset.np.savez;barrier=threading.Barrier(8)
+    def simultaneous(*args,**kwargs):barrier.wait(timeout=10);return save(*args,**kwargs)
+    monkeypatch.setattr(vocDataset.np,'savez',simultaneous)
+    with ThreadPoolExecutor(max_workers=8) as executor:
+        results=list(executor.map(lambda _:dataset[0],range(8)))
+    for result in results:np.testing.assert_array_equal(result['boxes'],results[0]['boxes'])
+    np.testing.assert_array_equal(dataset[0]['image'],results[0]['image'])
+    assert not list((tmp_path/'cache').rglob('*.tmp'))
+
+
+def test_temperature_guard_pauses_and_resumes_after_minimum_break(tmp_path,monkeypatch):
+    import population_parallel as parallel
+    options=p.settings_snapshot(PopulationConfig)
+    class Runner:
+        output=tmp_path
+    runner=Runner();runner.options=options
+    readings=iter([dict(temperature=74,used=100,total=8192,utilization=80),
+                   dict(temperature=65,used=100,total=8192,utilization=0)])
+    class Resources:
+        def sample(self):return next(readings)
+    now=[100.]
+    monkeypatch.setattr(parallel.time,'monotonic',lambda:now[0])
+    manager=parallel.ParallelPopulation(runner,resources=Resources())
+    signals=[];monkeypatch.setattr(manager,'_pause',signals.append)
+    manager._monitor()
+    assert manager.cool_until==130 and signals==[True]
+    now[0]=131.;manager._monitor()
+    assert manager.cool_until is None and signals==[True,False]
+    manager.trace.close();manager.resource_file.close()
