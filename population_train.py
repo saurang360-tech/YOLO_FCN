@@ -1,0 +1,382 @@
+"""Memory-bounded population training above the unchanged CPU/CUDA trainer.
+
+    python population_train.py
+    python population_train.py path/to/initial_weights.npz
+    python population_train.py runs/population_voc0712/population.sqlite
+
+Members train independently and share one device network and bounded data cache.
+SQLite commits reference immutable checkpoints: an interrupted replacement either
+commits the entire new population or leaves the previous population recoverable.
+No background population starts merely by importing or installing this module.
+"""
+from __future__ import annotations
+import argparse
+import copy
+import csv
+import json
+import hashlib
+import math
+import os
+import shutil
+from pathlib import Path
+import sqlite3
+import time
+import uuid
+
+import numpy as np
+from detectionLoss import DetectionLoss
+from experiment_config import ExperimentConfig
+from population_config import PopulationConfig
+from trainer import (CachedDataset, IndexedDataset, make_network, read_checkpoint,
+                     load_checkpoint, save_checkpoint, split_indices, train_epoch,
+                     validate_epoch, make_detection_metrics)
+from vocDataset import VOCDataset
+
+
+def settings_snapshot(settings):
+    result = {}
+    for cls in reversed(settings.__mro__):
+        for key, value in vars(cls).items():
+            if key.isupper():
+                result[key] = str(value) if isinstance(value, Path) else copy.deepcopy(value)
+    return result
+
+
+def validate_settings(options):
+    for key in ('POPULATION_SIZE', 'SELECT_EVERY_VALIDATIONS', 'TOTAL_EPOCHS',
+                'BATCH_SIZE', 'VALIDATE_EVERY_EPOCHS'):
+        value = options[key]
+        if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+            raise ValueError(f'{key} must be a positive integer')
+    if options['POPULATION_SIZE'] < 3:
+        raise ValueError('POPULATION_SIZE must be at least 3')
+    fraction = options['REPLACE_FRACTION']
+    if not isinstance(fraction, (int, float)) or not math.isfinite(fraction) or not 0 < fraction <= 1/3:
+        raise ValueError('REPLACE_FRACTION must be in (0, 1/3]')
+    if int(options['POPULATION_SIZE'] * fraction) < 1:
+        raise ValueError('Population/fraction must replace at least one member')
+    if options['RANK_BY'] not in ('loss', 'map50'):
+        raise ValueError("RANK_BY must be 'loss' or 'map50'")
+    if not options['ENABLE_VALIDATION']:
+        raise ValueError('Population selection requires validation')
+    if options['RANK_BY'] == 'map50' and not options['ENABLE_DETECTION_METRICS']:
+        raise ValueError('mAP selection requires ENABLE_DETECTION_METRICS')
+    if options['INITIAL_WEIGHTS'] and options['RESUME_WEIGHTS']:
+        raise ValueError('Choose initial weights or a population resume database')
+
+
+def replacement_pairs(scores, fraction=1/3, metric='loss'):
+    """Return recipient/donor slot pairs, using simultaneous pre-copy ranking.
+
+    Exact ties do not destroy an independent member. Lower loss is better;
+    higher mAP is better. Stable IDs break other ties reproducibly.
+    """
+    if metric not in ('loss', 'map50'):
+        raise ValueError('Unknown population ranking metric')
+    if len(scores) < 3 or not math.isfinite(fraction) or not 0 < fraction <= 1/3:
+        raise ValueError('Need >=3 scores and a fraction in (0, 1/3]')
+    if any(not math.isfinite(float(score)) for score in scores.values()):
+        raise FloatingPointError('Population validation scores must be finite')
+    direction = 1 if metric == 'loss' else -1
+    ranked = sorted(scores, key=lambda slot: (direction * scores[slot], slot))
+    count = int(len(ranked) * fraction)
+    pairs = []
+    for recipient, donor in zip(reversed(ranked[-count:]), ranked[:count]):
+        if direction * scores[donor] < direction * scores[recipient]:
+            pairs.append((recipient, donor))
+    return pairs
+
+
+class PopulationStore:
+    """Small durable manifest/metric transactions; weights live in bounded NPZs."""
+    def __init__(self, path):
+        self.path = Path(path)
+        self.connection = sqlite3.connect(self.path)
+        self.connection.execute('PRAGMA journal_mode=WAL')
+        self.connection.execute('PRAGMA synchronous=FULL')
+        self.connection.executescript('''
+            CREATE TABLE IF NOT EXISTS manifest (id INTEGER PRIMARY KEY CHECK(id=1), payload TEXT NOT NULL);
+            CREATE TABLE IF NOT EXISTS metrics (
+                member INTEGER, epoch INTEGER, phase TEXT, payload TEXT NOT NULL,
+                PRIMARY KEY(member, epoch, phase));
+            CREATE TABLE IF NOT EXISTS replacements (
+                cycle INTEGER PRIMARY KEY, payload TEXT NOT NULL);
+        ''')
+
+    def read(self):
+        row = self.connection.execute('SELECT payload FROM manifest WHERE id=1').fetchone()
+        return json.loads(row[0]) if row else None
+
+    def commit(self, state, *, metrics=(), replacement=None):
+        with self.connection:
+            for member, epoch, phase, values in metrics:
+                self.connection.execute('INSERT OR REPLACE INTO metrics VALUES (?,?,?,?)',
+                                        (member, epoch, phase, json.dumps(values, allow_nan=False)))
+            if replacement is not None:
+                self.connection.execute('INSERT INTO replacements VALUES (?,?)',
+                                        (replacement['cycle'], json.dumps(replacement, allow_nan=False)))
+            self.connection.execute('INSERT OR REPLACE INTO manifest VALUES (1,?)',
+                                    (json.dumps(state, allow_nan=False),))
+
+    def export(self):
+        """Existing plotter-compatible per-member CSVs, only at validation barriers."""
+        for member, in self.connection.execute('SELECT DISTINCT member FROM metrics'):
+            rows = list(self.connection.execute(
+                'SELECT epoch,phase,payload FROM metrics WHERE member=? ORDER BY epoch,phase DESC', (member,)))
+            values = [dict(epoch=epoch, phase=phase, **json.loads(data)) for epoch, phase, data in rows]
+            columns = list(dict.fromkeys(key for row in values for key in row))
+            folder = self.path.parent / f'member_{member:02d}'
+            folder.mkdir(exist_ok=True)
+            target = folder/'metrics.csv'; temporary = folder/'metrics.csv.tmp'
+            with temporary.open('w', newline='') as handle:
+                writer = csv.DictWriter(handle, fieldnames=columns)
+                writer.writeheader(); writer.writerows(values)
+            temporary.replace(target)
+        state = self.read()
+        if state:
+            for member in state['members']:
+                folder = self.path.parent/f"member_{member['id']:02d}"
+                folder.mkdir(exist_ok=True)
+                (folder/'config.json').write_text(json.dumps(state['config'], indent=2)+'\n')
+                self._publish_weights(member['checkpoint'], folder/'latest.npz')
+            if state.get('best'):
+                self._publish_weights(state['best']['checkpoint'], self.path.parent/'best.npz')
+        events = [json.loads(row[0]) for row in self.connection.execute('SELECT payload FROM replacements ORDER BY cycle')]
+        target = self.path.parent/'population_events.json'
+        temporary = target.with_suffix('.json.tmp')
+        temporary.write_text(json.dumps(events, indent=2)+'\n'); temporary.replace(target)
+
+    def _publish_weights(self, relative, destination):
+        # Hard-link aliases cost no extra weight copy on normal local filesystems.
+        # They are convenience exports, never the authoritative resume state.
+        source = self.path.parent/relative
+        temporary = destination.with_name(destination.name+'.export.tmp')
+        temporary.unlink(missing_ok=True)
+        try:
+            os.link(source, temporary)
+        except OSError:
+            shutil.copyfile(source, temporary)
+        temporary.replace(destination)
+
+    def prune(self, state):
+        keep = {member['checkpoint'] for member in state['members']}
+        if state.get('best'): keep.add(state['best']['checkpoint'])
+        # Only this runner's private checkpoint directory is eligible.
+        for path in (self.path.parent/'weights').glob('*.npz'):
+            if str(path.relative_to(self.path.parent)) not in keep: path.unlink()
+        for path in (self.path.parent/'weights').glob('*.npz.tmp'): path.unlink()
+
+    def close(self):
+        self.connection.close()
+
+
+class PopulationRunner:
+    def __init__(self, settings=PopulationConfig, *, resume=None, initial_weights=None,
+                 dataset=None, loss_factory=None):
+        options = settings_snapshot(settings)
+        if resume:
+            database = Path(resume).resolve()
+            if not database.is_file(): raise FileNotFoundError(database)
+            self.store = PopulationStore(database)
+            self.state = self.store.read()
+            if not self.state or self.state.get('version') != 1:
+                self.store.close(); raise ValueError('Not a supported population database')
+            self.output = database.parent
+            options = self.state['options']
+            if initial_weights: raise ValueError('Resume cannot also initialize new weights')
+        else:
+            validate_settings(options)
+            self.output = Path(options['OUTPUT']).resolve()
+            if self.output.exists() and any(self.output.iterdir()):
+                raise ValueError(f'Population output is not empty: {self.output}')
+            self.output.mkdir(parents=True, exist_ok=True)
+            self.store = PopulationStore(self.output/'population.sqlite')
+            self.state = None
+        validate_settings(options)
+        self.options = options
+        self.device = 'cuda' if options['ENABLE_CUDA'] else 'cpu'
+        self.initial_weights = Path(initial_weights or options['INITIAL_WEIGHTS']) if initial_weights or options['INITIAL_WEIGHTS'] else None
+        config = (self.state['config'] if self.state else
+                  read_checkpoint(self.initial_weights)['config'] if self.initial_weights else
+                  json.loads(Path(options['MODEL_CONFIG']).read_text()))
+        config = copy.deepcopy(config)
+        config['augmentation'] = options['AUGMENTATION'] if options['ENABLE_AUGMENTATION'] else {}
+        self.model = make_network(config, options['SEED'], device=self.device)
+        if self.initial_weights and not self.state: load_checkpoint(self.initial_weights, self.model)
+        factory = loss_factory or DetectionLoss
+        self.loss_name = f'{factory.__module__}.{factory.__qualname__}'
+        if self.state and self.state.get('loss_factory') != self.loss_name:
+            raise ValueError('Resume requires the same loss factory as the saved population')
+        self.loss = factory(num_classes=config['num_classes'], **options['LOSS'])
+        if dataset is None:
+            dataset = VOCDataset(options['DATASET'], split='trainval',
+                                 image_size=tuple(config['input_shape'][1:]), normalize=True,
+                                 cache_dir=self.output/'sample_cache' if options['ENABLE_DISK_CACHE'] else None)
+        identifiers = getattr(dataset, 'image_ids', list(range(len(dataset))))
+        self.data_signature = hashlib.sha256(json.dumps(list(identifiers)).encode()).hexdigest()
+        if self.state and self.state.get('data_signature') != self.data_signature:
+            raise ValueError('Dataset image list/order differs from the saved population')
+        train, val = split_indices(len(dataset), options['TRAIN_FRACTION'], options['SEED'])
+        self.training = CachedDataset(IndexedDataset(dataset, train), options['CACHE_IMAGES'])
+        self.validation = CachedDataset(IndexedDataset(dataset, val), options['CACHE_IMAGES'])
+        schedule_type = type('PopulationSchedule', (ExperimentConfig,), options)
+        self.schedule = schedule_type(options['TRAIN_LIMIT'] or len(self.training),
+                                      batch_size=options['BATCH_SIZE'], total_epochs=options['TOTAL_EPOCHS'])
+        self.config = config
+        self.started = time.monotonic()
+        (self.output/'weights').mkdir(exist_ok=True)
+        if self.state:
+            for member in self.state['members']:
+                if not (self.output/member['checkpoint']).is_file():
+                    raise FileNotFoundError(f"Missing population checkpoint: {member['checkpoint']}")
+            self.store.prune(self.state)
+        else:
+            self.state = dict(version=1, options=options, config=config, round=1,
+                              validation_cycle=0, generation=0, members=[], best=None,
+                              loss_factory=self.loss_name, data_signature=self.data_signature)
+            for slot in range(options['POPULATION_SIZE']):
+                seed = options['SEED'] + slot*1_000_003
+                if not self.initial_weights:
+                    # Reinitialize the one resident network in place.
+                    fresh = make_network(config, seed, device='cpu')
+                    from trainer import filter_objects
+                    for target, source in zip(filter_objects(self.model), filter_objects(fresh), strict=True):
+                        target.weights[...] = target.xp.asarray(source.weights)
+                        target.bias = target.xp.asarray(source.bias)[()]
+                    del fresh
+                member = dict(id=slot, seed=seed, completed=0, progress=None,
+                              validated_epoch=0, score=None, lineage=0)
+                member['checkpoint'] = self._checkpoint(member, 0)
+                self.state['members'].append(member)
+            self._commit()
+            (self.output/'population_config.json').write_text(json.dumps(options, indent=2)+'\n')
+        print(f"[POPULATION] {options['POPULATION_SIZE']} independent members; one resident {self.device} network; "
+              f"rank={options['RANK_BY']}; replace worst {int(options['POPULATION_SIZE']*options['REPLACE_FRACTION'])} "
+              f"every {options['SELECT_EVERY_VALIDATIONS']} validations", flush=True)
+
+    def _checkpoint(self, member, completed, progress=None):
+        relative = f"weights/m{member['id']:02d}_{uuid.uuid4().hex}.npz"
+        save_checkpoint(self.output/relative, self.model, self.config, self.options['LOSS'],
+                        completed, member['seed'], progress=progress,
+                        training_options={'population_member': member['id'], 'lineage': member['lineage']})
+        return relative
+
+    def _commit(self, **kwargs):
+        self.store.commit(self.state, **kwargs)
+        self.store.prune(self.state)
+
+    def _validate_member(self, member, epoch):
+        # Identical fixed held-out subset/order for every member and generation.
+        values = validate_epoch(self.model, self.validation, self.loss, epoch=0,
+             seed=self.options['SEED'], limit=self.options['VALIDATION_LIMIT'],
+             log_every=self.options['LOG_EVERY_IMAGES'], batch_size=self.options['BATCH_SIZE'],
+             prefetch_batches=self.options['PREFETCH_BATCHES'] if self.options['ENABLE_PREFETCH'] else 0,
+             display_epoch=epoch,
+             detection_metrics=make_detection_metrics(self.device) if self.options['ENABLE_DETECTION_METRICS'] else None)
+        if not values or any(not math.isfinite(float(v)) for v in values.values()):
+            raise FloatingPointError('Nonfinite population validation metrics')
+        score = values['total' if self.options['RANK_BY']=='loss' else 'map50']
+        member.update(validated_epoch=epoch, score=score)
+        best = self.state['best']
+        direction = 1 if self.options['RANK_BY']=='loss' else -1
+        if best is None or direction*score < direction*best['score']:
+            self.state['best'] = dict(checkpoint=member['checkpoint'], score=score,
+                                      member=member['id'], epoch=epoch)
+        self._commit(metrics=[(member['id'],epoch,'val',values)])
+        print(f"[POPULATION VAL] member={member['id']} epoch={epoch} loss={values['total']:.5f} "
+              f"mAP={values.get('map50',float('nan')):.6f}", flush=True)
+
+    def _selection(self, epoch):
+        members = self.state['members']
+        if any(m['completed'] != epoch or m['validated_epoch'] != epoch for m in members):
+            raise RuntimeError('Selection requires every member at the same validation barrier')
+        cycle = self.state['validation_cycle'] + 1
+        event = None
+        if cycle % self.options['SELECT_EVERY_VALIDATIONS'] == 0:
+            before = copy.deepcopy(members)
+            scores = {m['id']:m['score'] for m in before}
+            pairs = replacement_pairs(scores, self.options['REPLACE_FRACTION'], self.options['RANK_BY'])
+            changes = []
+            by_id = {m['id']:m for m in before}
+            for recipient, donor in pairs:
+                target = next(m for m in members if m['id']==recipient)
+                source = by_id[donor]
+                # Immutable donor checkpoint can be shared without disk copies.
+                # Slot seed/history/schedule survive; next updates diverge.
+                target.update(checkpoint=source['checkpoint'], progress=None, score=source['score'],
+                              lineage=target['lineage']+1)
+                changes.append(dict(recipient=recipient, donor=donor, recipient_score=scores[recipient],
+                                    donor_score=scores[donor], lineage=target['lineage']))
+            self.state['generation'] += 1
+            event = dict(cycle=cycle, epoch=epoch, metric=self.options['RANK_BY'], replacements=changes)
+            print(f'[POPULATION SELECT] {json.dumps(event)}', flush=True)
+        self.state['validation_cycle'] = cycle
+        self.state['round'] = epoch + 1
+        self._commit(replacement=event)
+        self.store.export()
+
+    def run(self):
+        try:
+            while self.state['round'] <= self.options['TOTAL_EPOCHS']:
+                epoch = self.state['round']
+                validate = epoch % self.options['VALIDATE_EVERY_EPOCHS']==0 or epoch==self.options['TOTAL_EPOCHS']
+                for member in self.state['members']:
+                    if member['completed']==epoch and (not validate or member['validated_epoch']==epoch): continue
+                    load_checkpoint(self.output/member['checkpoint'], self.model)
+                    if member['completed'] < epoch:
+                        print(f"[POPULATION TRAIN] member={member['id']} seed={member['seed']} epoch={epoch} "
+                              f"lineage={member['lineage']}", flush=True)
+                        def periodic(completed, progress):
+                            member.update(checkpoint=self._checkpoint(member, completed, progress), progress=progress)
+                            self._commit()
+                        metrics = train_epoch(self.model, self.training, self.loss, epoch=epoch,
+                            seed=member['seed'], limit=self.options['TRAIN_LIMIT'],
+                            fixed_subset=self.options['FIXED_SUBSET'],
+                            learning_rate=self.schedule.learning_rate_at_epoch(epoch,self.options['LEARNING_RATE']),
+                            batch_size=self.options['BATCH_SIZE'], started=self.started,
+                            planned_last_epoch=self.options['TOTAL_EPOCHS'], log_every=self.options['LOG_EVERY_IMAGES'],
+                            checkpoint_every=self.options['CHECKPOINT_EVERY_BATCHES']*self.options['BATCH_SIZE'] if self.options['ENABLE_CHECKPOINTS'] else 0,
+                            checkpoint_seconds=self.options['CHECKPOINT_SECONDS'] if self.options['ENABLE_CHECKPOINTS'] else 0,
+                            checkpoint_callback=periodic, resume_progress=member['progress'],
+                            prefetch_batches=self.options['PREFETCH_BATCHES'] if self.options['ENABLE_PREFETCH'] else 0,
+                            augmentation=self.config['augmentation'],
+                            weight_decay=self.schedule.weight_decay_at_epoch(epoch,self.options['WEIGHT_DECAY']))
+                        member.update(checkpoint=self._checkpoint(member,epoch),completed=epoch,progress=None)
+                        self._commit(metrics=[(member['id'],epoch,'train',metrics)])
+                    if validate: self._validate_member(member,epoch)
+                if validate: self._selection(epoch)
+                else:
+                    self.state['round'] = epoch + 1
+                    self._commit()
+            print(f"[POPULATION DONE] resume/state: {self.store.path}", flush=True)
+        finally:
+            self.store.export()
+            self.store.close()
+
+
+def main(argv=None):
+    parser=argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('checkpoint',nargs='?',type=Path,help='Initial NPZ weights or population.sqlite to resume')
+    parser.add_argument('--dry-run',action='store_true',help='Validate settings and model only; no training/output')
+    args=parser.parse_args(argv)
+    options=settings_snapshot(PopulationConfig)
+    resume=args.checkpoint if args.checkpoint and args.checkpoint.suffix=='.sqlite' else None
+    if args.dry_run:
+        if resume:
+            with sqlite3.connect(resume.resolve().as_uri()+'?mode=ro',uri=True) as connection:
+                row=connection.execute('SELECT payload FROM manifest WHERE id=1').fetchone()
+                if not row:raise ValueError('Population has no committed state')
+                saved=json.loads(row[0]);options=saved['options'];config=saved['config']
+        else:
+            config=read_checkpoint(args.checkpoint)['config'] if args.checkpoint else json.loads(Path(options['MODEL_CONFIG']).read_text())
+        validate_settings(options)
+        model=make_network(config,options['SEED'],device='cuda' if options['ENABLE_CUDA'] else 'cpu')
+        print(f"Population: {options['POPULATION_SIZE']}, one resident network, output={model.output_shape}, rank={options['RANK_BY']}")
+        return
+    initial=None if resume else args.checkpoint
+    PopulationRunner(resume=resume,initial_weights=initial).run()
+
+
+if __name__=='__main__':
+    try: main()
+    except KeyboardInterrupt: print('[POPULATION PAUSED] Resume using population.sqlite; last committed batch is safe.')

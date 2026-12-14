@@ -34,6 +34,54 @@ CLI overrides remain supported for scripts. Without `--epochs`, the configured
 `TOTAL_EPOCHS` is the effective epoch target; an explicit `--epochs N` retains
 its additional-epochs meaning.
 
+## Population runner
+
+`python population_train.py` starts the separate population runner. Edit
+[`PopulationConfig`](population_config.py): the default is **six independent
+members**, replacing the worst **two** with copies of the best two after every
+**three validations**. Set `SELECT_EVERY_VALIDATIONS = 1` for every validation.
+`RANK_BY = 'loss'` selects the lowest validation total loss; change it to
+`'map50'` for highest validation detection mAP. Tied members are retained.
+All members reach the same validation epoch before ranking and use the same
+held-out images. The dataset split is shared; initialization, training order
+and augmentation streams differ by member. A recipient keeps its seed,
+epoch/schedule and history after copying, so it can diverge from its donor.
+
+Only **one network is resident on the GPU**. Members are time-sliced using the
+existing trainer and shared bounded sample/prefetch caches; population size
+does not multiply GPU activation memory. This does not make six models train
+in the time of one: total training work grows with population size. Training,
+loss, augmentation and decay settings inherit `ExperimentConfig`; population
+settings can override them. This wrapper uses population replacement in place
+of member-local rollback/noise, keeping all members on a common epoch timeline.
+The normal `trainer.py` behavior and CPU calculations are unchanged. Experimental
+loss changes are not enabled by this addition; they can be applied to the shared
+loss implementation or supplied through `PopulationRunner`'s loss factory.
+
+```bash
+# Inspect architecture/settings without loading data or starting training:
+python population_train.py --dry-run
+# Start from learned weights (each member has an independent shuffle stream):
+python population_train.py path/to/checkpoint.npz
+# Resume the entire population, including an interrupted saved batch:
+python population_train.py runs/population_voc0712/population.sqlite
+```
+
+The default output is `runs/population_voc0712`. Existing nonempty output
+folders are protected. `population.sqlite` is the authoritative resume state:
+it stores member positions, scores, lineage, training settings, metrics and
+atomic replacement events. Resume uses its saved settings and verifies the
+image list/order. Immutable NPZ checkpoints are written before committing state;
+obsolete private checkpoints are pruned only after commit. Exported
+`member_00/metrics.csv`, `member_00/config.json` and `member_00/latest.npz`
+(and corresponding folders for other members) refresh at validation barriers
+and on a clean stop. These individual weight exports are for inference;
+resume training with the population database. `best.npz` exports the best
+validated model under the configured metric, and `population_events.json`
+records donor/recipient scores. Weight exports use hard links where supported,
+with atomic copies as a fallback. Single-model viewer/plotter tools can read the
+per-member folders; no population training starts unless explicitly launched.
+
 ## Setup
 
 Run these commands from the repository root. Create a separate `.venv` on
