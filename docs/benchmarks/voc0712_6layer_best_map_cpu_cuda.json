@@ -1,0 +1,66 @@
+{
+  "checkpoint": "runs/voc0712_gpu_accel_1700/best.npz",
+  "checkpoint_attempt": 360,
+  "validation_images": 1655,
+  "validation_loss": 2.6171717534252523,
+  "forward_loss_and_load_seconds": 2.300790713983588,
+  "metric_backends": {
+    "cpu": {
+      "seconds": 0.7281334339641035,
+      "metrics": {
+        "map50": 0.009786524995006702,
+        "ap50_aeroplane": 0.012542932039306655,
+        "ap50_bicycle": 0.007553640900011878,
+        "ap50_bird": 0.004424338902520337,
+        "ap50_boat": 0.0024134280492339563,
+        "ap50_bottle": 0.0,
+        "ap50_bus": 0.013823651767337691,
+        "ap50_car": 0.008357752239199708,
+        "ap50_cat": 0.020602538019628993,
+        "ap50_chair": 0.002773015607106621,
+        "ap50_cow": 0.00035958288385472845,
+        "ap50_diningtable": 0.0,
+        "ap50_dog": 0.023958485537859172,
+        "ap50_horse": 0.026407300688530602,
+        "ap50_motorbike": 0.022565573134266645,
+        "ap50_person": 0.024004569944167976,
+        "ap50_pottedplant": 0.0009375033030134167,
+        "ap50_sheep": 0.0032593725163452504,
+        "ap50_sofa": 0.0003159680201614436,
+        "ap50_train": 0.010815955469020887,
+        "ap50_tvmonitor": 0.010614890878568076
+      }
+    },
+    "cuda": {
+      "seconds": 0.3219242109917104,
+      "metrics": {
+        "map50": 0.009786524995006702,
+        "ap50_aeroplane": 0.012542932039306655,
+        "ap50_bicycle": 0.007553640900011878,
+        "ap50_bird": 0.004424338902520337,
+        "ap50_boat": 0.0024134280492339563,
+        "ap50_bottle": 0.0,
+        "ap50_bus": 0.013823651767337691,
+        "ap50_car": 0.008357752239199708,
+        "ap50_cat": 0.020602538019628993,
+        "ap50_chair": 0.002773015607106621,
+        "ap50_cow": 0.00035958288385472845,
+        "ap50_diningtable": 0.0,
+        "ap50_dog": 0.023958485537859172,
+        "ap50_horse": 0.026407300688530602,
+        "ap50_motorbike": 0.022565573134266645,
+        "ap50_person": 0.024004569944167976,
+        "ap50_pottedplant": 0.0009375033030134167,
+        "ap50_sheep": 0.0032593725163452504,
+        "ap50_sofa": 0.0003159680201614436,
+        "ap50_train": 0.010815955469020887,
+        "ap50_tvmonitor": 0.010614890878568076
+      }
+    }
+  },
+  "max_ap_difference": 0.0,
+  "cupy_reserved_mib": 194.99755859375,
+  "measured_date": "2026-12-14",
+  "gpu": "NVIDIA GeForce RTX 2070 SUPER",
+  "timing_scope": "Metric stage on the same cached GPU predictions; CPU path includes prediction download. Loading/model inference are measured separately once."
+}

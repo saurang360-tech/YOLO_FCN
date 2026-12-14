@@ -21,6 +21,8 @@ NumPy and CUDA produced **exactly identical mAP and per-class AP**. The metric
 stage measured **0.728 s CPU vs 0.322 s CUDA (2.26× faster)**, excluding loading
 and model inference. The complete cached-prediction benchmark reserved about
 195 MiB in the CuPy memory pool; this is not a process-wide peak VRAM figure.
+The complete [per-class AP and timing measurements](docs/benchmarks/voc0712_6layer_best_map_cpu_cuda.json)
+are preserved alongside these plots.
 
 The next preset is the original eight-layer mixed 2×2/3×3 architecture:
 **224×224 input → 28×28 grid, 410,281 parameters, batch 32**, with the same
