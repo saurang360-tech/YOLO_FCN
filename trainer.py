@@ -31,8 +31,9 @@ import numpy as np
 from augmentation import augment_sample, validate_augmentation
 from array_backend import to_numpy
 from detectionLoss import DetectionLoss
+from experiment_config import ExperimentConfig as Experiment
 from layerStack import LayerStack
-from rollback_training import RollbackState, compact_progress, perturb_filters, write_events
+from rollback_training import RollbackState, compact_progress, kept_epoch, perturb_filters, write_events
 from vocDataset import VOCDataset
 
 DEFAULT_CONFIG = {
@@ -48,10 +49,8 @@ DEFAULT_CONFIG = {
          "activation": "linear", "pool": None},
     ],
 }
-LOSS_DEFAULTS = {
-    "box_weight": 5.0, "class_weight": 1.0, "positive_weight": 1.0,
-    "negative_weight": 0.25, "collision": "largest",
-}
+LOSS_DEFAULTS = Experiment.LOSS
+
 METRICS = ["total", "objectness", "box", "classification", "class_errors", "positives", "negatives",
            "ignored_cells", "dropped_collisions"]
 
@@ -278,7 +277,8 @@ def train_epoch(model, ds, loss_fn, *, epoch, seed, limit, fixed_subset,
                 learning_rate, batch_size, started, planned_last_epoch, log_every,
                 checkpoint_every, checkpoint_seconds, checkpoint_callback,
                 prefetch_batches=0, resume_progress=None, progress_callback=None,
-                augmentation=None, weight_decay=0.0):
+                augmentation=None, weight_decay=0.0, display_epoch=None):
+    display_epoch = epoch if display_epoch is None else display_epoch
     indices = sample_indices(len(ds), limit, seed, epoch, fixed_subset)
     total = len(indices)
     if resume_progress:
@@ -323,13 +323,13 @@ def train_epoch(model, ds, loss_fn, *, epoch, seed, limit, fixed_subset,
                 mean = sums["total"] / seen
                 epoch_eta = ((total-seen)/speed) if speed > 0 else None
                 eta = f"{epoch_eta/60:.1f}m" if epoch_eta is not None else "recalculating"
-                remaining_images = (total-seen) + max(0, planned_last_epoch-epoch)*total
+                remaining_images = (total-seen) + max(0, planned_last_epoch-display_epoch)*total
                 total_eta = f"{remaining_images/speed/60:.1f}m" if speed > 0 else "recalculating"
                 if progress_callback is not None:
                     progress_callback(epoch, seen, metrics, mean,
                                       100. * sums.get("class_errors", 0.) / sums["positives"] if sums.get("positives", 0.) else 0.,
                                       now - started)
-                print(f"[TRAIN] epoch={epoch} image={seen}/{total} ({100*seen/total:.1f}%) "
+                print(f"[TRAIN] epoch={display_epoch} attempt={epoch} image={seen}/{total} ({100*seen/total:.1f}%) "
                       f"loss={metrics['total']:.4f} avg={mean:.4f} "
                       f"obj={metrics['objectness']:.4f} box={metrics['box']:.4f} "
                       f"cls={metrics['classification']:.4f} "
@@ -343,7 +343,9 @@ def train_epoch(model, ds, loss_fn, *, epoch, seed, limit, fixed_subset,
     return summarize_metrics(sums, total)
 
 
-def validate_epoch(model, ds, loss_fn, *, epoch, limit, seed, log_every, batch_size=25, prefetch_batches=0):
+def validate_epoch(model, ds, loss_fn, *, epoch, limit, seed, log_every, batch_size=25,
+                   prefetch_batches=0, display_epoch=None):
+    display_epoch = epoch if display_epoch is None else display_epoch
     indices = sample_indices(len(ds), limit, seed + 1_000_000, epoch, False)
     totals = {}
     started = time.monotonic()
@@ -356,7 +358,7 @@ def validate_epoch(model, ds, loss_fn, *, epoch, limit, seed, log_every, batch_s
                 totals[k] = totals.get(k,0.) + float(metrics.get(k,0.))
             seen += 1
             if log_every and (seen % log_every == 0 or seen == len(indices)):
-                print(f"[VAL] epoch={epoch} image={seen}/{len(indices)} "
+                print(f"[VAL] epoch={display_epoch} attempt={epoch} image={seen}/{len(indices)} "
                       f"loss={metrics['total']:.4f} avg={totals['total']/seen:.4f} "
                       f"elapsed={time.monotonic()-started:.1f}s", flush=True)
     return summarize_metrics(totals, len(indices))
@@ -364,55 +366,72 @@ def validate_epoch(model, ds, loss_fn, *, epoch, limit, seed, log_every, batch_s
 
 def parse_args(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.ArgumentDefaultsHelpFormatter)
-    parser.add_argument("--dataset", type=Path, default=Path("VOCdevkit"))
+    parser.add_argument("--dataset", type=Path, default=Experiment.DATASET)
     parser.add_argument("--config", type=Path, help="JSON architecture configuration")
-    parser.add_argument("--device", choices=("cpu", "cuda"), default="cpu",
+    parser.add_argument("--device", choices=("cpu", "cuda"), default="cuda" if Experiment.ENABLE_CUDA else "cpu",
                         help="Device for convolution, pooling, and model updates")
-    parser.add_argument("--epochs", type=int, default=1, help="Additional epochs to attempt")
-    parser.add_argument("--train-limit", type=int, default=0, help="Training images/epoch; 0 means full split")
-    parser.add_argument("--val-limit", type=int, default=0, help="Validation images/epoch; 0 means full split")
-    parser.add_argument("--train-fraction", type=float, default=0.6, help="Fraction of VOC trainval used for training")
-    parser.add_argument("--batch-size", type=int, default=25, help="Images per averaged gradient update")
-    parser.add_argument("--validate-every", type=int, default=5, help="Run validation every N epochs, and at the last epoch")
-    parser.add_argument("--prefetch-batches", type=int, default=2, help="Decoded batches to prepare ahead on a loader thread; 0 disables")
-    parser.add_argument("--no-disk-cache", action="store_true", help="Disable reusable decoded-image and annotation cache")
-    parser.add_argument("--learning-rate", type=float, default=1.e-3)
+    parser.add_argument("--epochs", type=int, default=None, help="Additional effective epochs; omitted uses ExperimentConfig.TOTAL_EPOCHS target")
+    parser.add_argument("--train-limit", type=int, default=Experiment.TRAIN_LIMIT, help="Training images/epoch; 0 means full split")
+    parser.add_argument("--val-limit", type=int, default=Experiment.VALIDATION_LIMIT, help="Validation images/epoch; 0 means full split")
+    parser.add_argument("--train-fraction", type=float, default=Experiment.TRAIN_FRACTION, help="Fraction of VOC trainval used for training")
+    parser.add_argument("--batch-size", type=int, default=Experiment.BATCH_SIZE, help="Images per averaged gradient update")
+    parser.add_argument("--validate-every", type=int, default=Experiment.VALIDATE_EVERY_EPOCHS, help="Run validation every N epochs, and at the last epoch")
+    parser.add_argument("--prefetch-batches", type=int, default=Experiment.PREFETCH_BATCHES if Experiment.ENABLE_PREFETCH else 0, help="Decoded batches to prepare ahead on a loader thread; 0 disables")
+    parser.add_argument("--no-disk-cache", action="store_true", default=not Experiment.ENABLE_DISK_CACHE, help="Disable reusable decoded-image and annotation cache")
+    parser.add_argument("--learning-rate", type=float, default=Experiment.LEARNING_RATE)
     parser.add_argument("--weight-decay", type=float, default=None,
                         help="L2 decay on weights, not biases; default 0.0001 for new runs")
     parser.add_argument("--rollback-patience", type=int, default=None,
-                        help="Validation checks without improvement before restoring best weights; default 5, 0 disables")
+                        help="Validation misses before restoring the lowest of those checks; default 5, 0 disables")
     parser.add_argument("--rollback-lr-factor", type=float, default=None,
-                        help="Multiply learning rate after rollback; default 0.8 for new runs")
+                        help="Legacy compatibility option; learning rate now follows epoch cosine decay")
     parser.add_argument("--rollback-noise", type=float, default=None,
-                        help="Maximum relative weight perturbation after rollback; default 0.05")
+                        help="Initial relative perturbation strength; default 0.01")
     parser.add_argument("--rollback-noise-factor", type=float, default=None,
-                        help="Multiply perturbation strength after each rollback; default 0.8")
+                        help="Remaining fraction of gap to noise ceiling after rollback; default 0.8")
+    parser.add_argument("--rollback-max-noise", type=float, default=None,
+                        help="Ceiling for growing rollback perturbations; default 0.05")
     parser.add_argument("--rollback-min-lr", type=float, default=None,
-                        help="Lower limit on rollback learning-rate decay; default 0.00001")
+                        help="Legacy compatibility option; epoch cosine decay approaches zero")
     parser.add_argument("--rollback-min-noise", type=float, default=None,
-                        help="Lower limit on rollback noise strength; default 0.001")
+                        help="Legacy checkpoint setting; retained for compatibility")
     parser.add_argument("--rollback-max", type=int, default=None,
                         help="Maximum rollbacks; default 0 allows rollbacks until epoch budget ends")
-    parser.add_argument("--seed", type=int, default=42)
-    parser.add_argument("--output", type=Path, default=Path("runs/voc_cpu"))
+    parser.add_argument("--seed", type=int, default=Experiment.SEED)
+    parser.add_argument("--output", type=Path, default=None)
+    parser.add_argument("weights", nargs="?", type=Path, help="Resume checkpoint filename (all other settings come from ExperimentConfig)")
     parser.add_argument("--resume", type=Path,
                         help="Continue interrupted training, including saved epoch position")
     parser.add_argument("--init-weights", type=Path,
                         help="START A NEW training run from existing checkpoint weights; reset epoch/progress")
 
-    parser.add_argument("--no-validation", action="store_true")
-    parser.add_argument("--log-every", type=int, default=100, help="Progress frequency in images; 0 disables")
-    parser.add_argument("--checkpoint-every", type=int, default=25, help="Save every N images; 0 disables")
-    parser.add_argument("--checkpoint-seconds", type=float, default=300., help="Checkpoint at least every N seconds between images; 0 disables")
-    parser.add_argument("--cache-images", type=int, default=16, help="LRU sample cache size per split; 0 disables")
-    parser.add_argument("--fixed-subset", action="store_true", help="Use identical training images each epoch when train-limit > 0")
+    parser.add_argument("--no-validation", action="store_true", default=not Experiment.ENABLE_VALIDATION)
+    parser.add_argument("--log-every", type=int, default=Experiment.LOG_EVERY_IMAGES, help="Progress frequency in images; 0 disables")
+    parser.add_argument("--checkpoint-every", type=int, default=(Experiment.CHECKPOINT_EVERY_BATCHES * Experiment.BATCH_SIZE if Experiment.ENABLE_CHECKPOINTS else 0), help="Save every N images; 0 disables")
+    parser.add_argument("--checkpoint-seconds", type=float, default=Experiment.CHECKPOINT_SECONDS if Experiment.ENABLE_CHECKPOINTS else 0., help="Checkpoint at least every N seconds between images; 0 disables")
+    parser.add_argument("--cache-images", type=int, default=Experiment.CACHE_IMAGES, help="LRU sample cache size per split; 0 disables")
+    parser.add_argument("--fixed-subset", action="store_true", default=Experiment.FIXED_SUBSET, help="Use identical training images each epoch when train-limit > 0")
     parser.add_argument("--dry-run", action="store_true", help="Validate architecture without loading dataset")
-    return parser.parse_args(argv)
+    args = parser.parse_args(argv)
+    args.provided = {word.split('=')[0] for word in (sys.argv[1:] if argv is None else argv)
+                     if word.startswith('--')}
+    if args.weights and args.resume:
+        parser.error('Specify a weights filename or --resume, not both')
+    args.resume = args.weights or args.resume or Experiment.RESUME_WEIGHTS
+    args.init_weights = args.init_weights or Experiment.INITIAL_WEIGHTS
+    if args.resume:
+        args.resume = Path(args.resume)
+    if args.init_weights:
+        args.init_weights = Path(args.init_weights)
+    args.output = args.output or (args.resume.parent if args.resume else Experiment.OUTPUT)
+    if not args.resume and not args.config:
+        args.config = Experiment.MODEL_CONFIG
+    return args
 
 
 def main(argv=None):
     args = parse_args(argv)
-    if args.epochs < 1 or args.batch_size < 1 or args.validate_every < 1 or min(args.train_limit,args.val_limit,args.log_every,args.checkpoint_every,args.cache_images,args.prefetch_batches) < 0:
+    if (args.epochs is not None and args.epochs < 1) or args.batch_size < 1 or args.validate_every < 1 or min(args.train_limit,args.val_limit,args.log_every,args.checkpoint_every,args.cache_images,args.prefetch_batches) < 0:
         raise ValueError("Epochs must be positive and image counts nonnegative")
     if not np.isfinite(args.train_fraction) or not 0 < args.train_fraction < 1:
         raise ValueError("Train fraction must be between zero and one")
@@ -434,6 +453,9 @@ def main(argv=None):
     if args.rollback_noise_factor is not None and (not np.isfinite(args.rollback_noise_factor)
                                                    or not 0 < args.rollback_noise_factor <= 1):
         raise ValueError("Rollback noise factor must be in (0, 1]")
+    if args.rollback_max_noise is not None and (not np.isfinite(args.rollback_max_noise)
+                                                or not 0 <= args.rollback_max_noise <= 1):
+        raise ValueError("Rollback maximum noise must be in [0, 1]")
     if args.rollback_min_lr is not None and (not np.isfinite(args.rollback_min_lr) or args.rollback_min_lr < 0):
         raise ValueError("Minimum rollback learning rate must be finite and nonnegative")
     if args.rollback_min_noise is not None and (not np.isfinite(args.rollback_min_noise) or args.rollback_min_noise < 0):
@@ -475,13 +497,13 @@ def main(argv=None):
         saved_options = meta.get("training_options") or {}
         if "train_fraction" not in saved_options or "batch_size" not in saved_options:
             raise ValueError("This checkpoint used the older split or per-image updates. Start a new run instead of resuming it.")
-        for key in ("train_fraction", "batch_size", "train_limit", "fixed_subset", "val_limit", "no_validation"):
+        for key in ("train_fraction", "batch_size", "train_limit", "fixed_subset", "val_limit"):
+            if '--' + key.replace('_', '-') not in args.provided:
+                setattr(args, key, saved_options[key])
             if saved_options.get(key) != getattr(args, key):
                 raise ValueError(f"Resume requires the original {key}={saved_options.get(key)}")
-        if args.weight_decay is None:
-            args.weight_decay = saved_options.get("weight_decay", 0.0)
-        elif args.weight_decay != saved_options.get("weight_decay", 0.0):
-            raise ValueError("Resume requires the original weight_decay")
+        if '--validate-every' not in args.provided:
+            args.validate_every = saved_options.get('validate_every', args.validate_every)
         # Exact in-epoch resume requires identical image ordering and subset.
         if progress:
             if progress["seen"] % args.batch_size and progress["seen"] != progress["total"]:
@@ -491,10 +513,15 @@ def main(argv=None):
         loss_config, seed, completed, progress, best_val, saved_state = dict(LOSS_DEFAULTS), args.seed, 0, None, None, None
 
     if args.weight_decay is None:
-        args.weight_decay = 1.e-4
+        args.weight_decay = Experiment.WEIGHT_DECAY if Experiment.ENABLE_WEIGHT_DECAY else 0.
+    if not Experiment.ENABLE_WEIGHT_DECAY:
+        args.weight_decay = 0.
 
     if saved_state:
         state = RollbackState(**saved_state)
+        if "selection_version" not in saved_state:
+            print("[ROLLBACK] Upgraded selection: collecting five new validation misses; "
+                  "older candidate weights were not saved. Noise now grows toward its ceiling.", flush=True)
         if args.rollback_patience is not None:
             state.patience = args.rollback_patience
         if args.rollback_lr_factor is not None:
@@ -509,6 +536,8 @@ def main(argv=None):
             state.min_learning_rate = args.rollback_min_lr
         if args.rollback_min_noise is not None:
             state.min_noise_strength = args.rollback_min_noise
+        if args.rollback_max_noise is not None:
+            state.max_noise_strength = args.rollback_max_noise
     else:
         best_epoch = None
         best_path = args.output / "best.npz"
@@ -521,22 +550,58 @@ def main(argv=None):
             best_val = None
         state = RollbackState(
             learning_rate=args.learning_rate,
-            patience=5 if args.rollback_patience is None else args.rollback_patience,
-            lr_factor=0.8 if args.rollback_lr_factor is None else args.rollback_lr_factor,
-            max_rollbacks=0 if args.rollback_max is None else args.rollback_max,
-            noise_strength=0.05 if args.rollback_noise is None else args.rollback_noise,
-            noise_factor=0.8 if args.rollback_noise_factor is None else args.rollback_noise_factor,
+            patience=Experiment.ROLLBACK_PATIENCE if args.rollback_patience is None else args.rollback_patience,
+            lr_factor=1. if args.rollback_lr_factor is None else args.rollback_lr_factor,
+            max_rollbacks=Experiment.MAX_ROLLBACKS if args.rollback_max is None else args.rollback_max,
+            noise_strength=Experiment.INITIAL_NOISE if args.rollback_noise is None else args.rollback_noise,
+            noise_factor=Experiment.NOISE_GAP_REMAINDER if args.rollback_noise_factor is None else args.rollback_noise_factor,
+            max_noise_strength=Experiment.MAX_NOISE if args.rollback_max_noise is None else args.rollback_max_noise,
             min_learning_rate=1.e-5 if args.rollback_min_lr is None else args.rollback_min_lr,
             min_noise_strength=0.001 if args.rollback_min_noise is None else args.rollback_min_noise,
             best_val=best_val, best_epoch=best_epoch,
             branch_start=(best_epoch + 1 if best_epoch is not None else completed + 1))
+    # User-editable experiment settings take effect on resume as well. Keep
+    # the saved current noise strength; its next boost uses the new settings.
+    state.initial_learning_rate = args.learning_rate
+    previous_patience = state.patience
+    state.patience = (Experiment.ROLLBACK_PATIENCE if args.rollback_patience is None
+                      else args.rollback_patience) if Experiment.ENABLE_ROLLBACK else 0
+    if previous_patience != state.patience:
+        state.reset_candidates()
+    state.max_rollbacks = Experiment.MAX_ROLLBACKS if args.rollback_max is None else args.rollback_max
+    state.noise_factor = Experiment.NOISE_GAP_REMAINDER if args.rollback_noise_factor is None else args.rollback_noise_factor
+    state.max_noise_strength = Experiment.MAX_NOISE if args.rollback_max_noise is None else args.rollback_max_noise
+    if saved_state and args.rollback_noise is None and Experiment.RESUME_NOISE is not None:
+        state.noise_strength = float(Experiment.RESUME_NOISE)
+    if not Experiment.ENABLE_ROLLBACK_NOISE:
+        state.noise_strength = 0.
     if args.resume and state.best_val is not None and not (args.output / "best.npz").is_file():
         print("[ROLLBACK] Best checkpoint unavailable; next validation establishes a new best.", flush=True)
         state.best_val = None
         state.best_epoch = None
         state.misses = 0
         state.branch_start = completed + 1
+        state.reference_val = None
+        state.reset_candidates()
 
+    if not np.isfinite(state.noise_strength) or not 0 <= state.noise_strength <= state.max_noise_strength:
+        raise ValueError("Rollback noise strength must be finite and between zero and --rollback-max-noise")
+    if state.logical_epoch is None:
+        state.logical_epoch = kept_epoch(completed, state.events)
+        # A migration must not rewind the already chosen decay progress.
+        state.schedule_epoch = max(state.schedule_epoch, completed + 1)
+    candidate_path = args.output / "rollback_candidate.npz"
+    if state.candidate_epoch is not None:
+        candidate_meta = read_checkpoint(candidate_path) if candidate_path.is_file() else None
+        candidate_state = (candidate_meta or {}).get("training_state") or {}
+        if (candidate_meta is None or candidate_meta["epoch"] != state.candidate_epoch
+                or candidate_state.get("candidate_val") != state.candidate_val):
+            print("[ROLLBACK] Candidate checkpoint unavailable or inconsistent; "
+                  "collecting a new validation window.", flush=True)
+            state.reset_candidates()
+
+    config['augmentation'] = dict(Experiment.AUGMENTATION) if Experiment.ENABLE_AUGMENTATION else {}
+    loss_config = dict(Experiment.LOSS)
     model = make_network(config, seed, device=args.device)
     if args.resume:
         load_checkpoint(args.resume, model)
@@ -566,7 +631,7 @@ def main(argv=None):
                 "Use --output to select a different directory."
             )
     if not args.resume:
-        for name in ("latest.npz", "best.npz", "metrics.csv", "progress.csv", "rollback_events.csv"):
+        for name in ("latest.npz", "best.npz", "rollback_candidate.npz", "metrics.csv", "progress.csv", "rollback_events.csv"):
             if (args.output / name).exists():
                 raise ValueError(
                     f"New training run output already contains {name}: {args.output}. "
@@ -579,15 +644,19 @@ def main(argv=None):
     train = CachedDataset(IndexedDataset(dataset, train_indices),args.cache_images)
     val = None if args.no_validation else CachedDataset(IndexedDataset(dataset, val_indices),args.cache_images)
     loss_fn=DetectionLoss(num_classes=config["num_classes"],**loss_config)
+    if '--checkpoint-every' not in args.provided:
+        args.checkpoint_every = (Experiment.CHECKPOINT_EVERY_BATCHES * args.batch_size
+                                 if Experiment.ENABLE_CHECKPOINTS else 0)
     args.output.mkdir(parents=True,exist_ok=True)
     add_csv_columns(args.output/"metrics.csv", [*METRICS, "class_error_pct"])
-    add_csv_columns(args.output/"progress.csv", ["class_error_pct"])
+    add_csv_columns(args.output/"progress.csv", ["class_error_pct", "total_images"])
     (args.output/"config.json").write_text(json.dumps(config,indent=2)+"\n",encoding="utf-8")
     started = time.monotonic()
     options={"train_limit":args.train_limit,"fixed_subset":args.fixed_subset,
              "train_fraction":args.train_fraction,"batch_size":args.batch_size,
              "val_limit":args.val_limit,"no_validation":args.no_validation,
-             "weight_decay":args.weight_decay}
+             "weight_decay":args.weight_decay, "validate_every":args.validate_every,
+             "dataset":str(args.dataset.resolve())}
     latest=args.output/"latest.npz"
     progress_csv=args.output/"progress.csv"
     events_csv=args.output/"rollback_events.csv"
@@ -597,19 +666,33 @@ def main(argv=None):
         new=not progress_csv.exists() or progress_csv.stat().st_size == 0
         with progress_csv.open("a",newline="",encoding="utf-8") as handle:
             writer=csv.writer(handle)
-            if new: writer.writerow(["epoch","image","elapsed_seconds","loss","mean_loss","objectness","box","classification","class_error_pct"])
+            if new: writer.writerow(["epoch","image","elapsed_seconds","loss","mean_loss","objectness","box","classification","class_error_pct","total_images"])
             writer.writerow([epoch,seen,round(elapsed,2),metrics["total"],mean,
-                             metrics["objectness"],metrics["box"],metrics["classification"],class_error_pct])
+                             metrics["objectness"],metrics["box"],metrics["classification"],class_error_pct,
+                             args.train_limit or len(train)])
 
     def checkpoint(epoch, in_epoch=None):
         save_checkpoint(latest,model,config,loss_config,epoch,seed,
                         progress=in_epoch,best_val=state.best_val,training_options=options,
                         training_state=state.to_dict())
-        position=f"epoch {in_epoch['epoch']} image {in_epoch['seen']}/{in_epoch['total']}" if in_epoch else f"epoch {epoch} completed"
+        position=(f"effective epoch {state.logical_epoch + 1} attempt {in_epoch['epoch']} "
+                  f"image {in_epoch['seen']}/{in_epoch['total']}" if in_epoch else
+                  f"effective epoch {state.logical_epoch} completed (attempt {epoch})")
         print(f"[SAVE] {latest} ({position})",flush=True)
 
+    epoch = progress["epoch"] if progress else completed+1
+    stop_epoch = (state.logical_epoch + args.epochs if args.epochs is not None
+                  else Experiment.TOTAL_EPOCHS)
+    schedule = Experiment(args.train_limit or len(train), batch_size=args.batch_size,
+                          total_epochs=stop_epoch)
+    snapshot = {key: value for key, value in vars(Experiment).items() if key.isupper()}
+    snapshot['derived'] = {key: value for key, value in vars(schedule).items()}
+    (args.output / 'experiment.json').write_text(
+        json.dumps(snapshot, indent=2, default=str) + '\n', encoding='utf-8')
+    state.set_epoch(state.logical_epoch + 1, stop_epoch, schedule=schedule)
     print(f"Dataset: train={len(train)} val={len(val) if val else 0} "
-          f"cache={args.cache_images} images | stopping after {args.epochs} epoch(s)",flush=True)
+          f"cache={args.cache_images} images | effective epoch target={stop_epoch}; "
+          f"completed={state.logical_epoch}; retries extend wall time",flush=True)
     print(f"Started: batch size={args.batch_size}; validation every {args.validate_every} epochs; "
           f"prefetch={args.prefetch_batches} batches; disk cache={'off' if args.no_disk_cache else 'on'}; "
           f"checkpoint every {args.checkpoint_every} images / {args.checkpoint_seconds}s "
@@ -617,15 +700,24 @@ def main(argv=None):
           f"validation={'on' if val else 'off'}; "
           f"augmentation={config.get('augmentation') or 'off'}; "
           f"rollback after {state.patience} validation misses "
-          f"(LR factor {state.lr_factor:g}, noise {state.noise_strength:g}, "
+          f"(noise {state.noise_strength:g}, "
           f"noise factor {state.noise_factor:g}, max {state.max_rollbacks or 'unlimited'}); "
-          f"weight decay={args.weight_decay:g}",flush=True)
-    epoch = progress["epoch"] if progress else completed+1
-    stop_epoch = completed+args.epochs
+          f"weight decay={state.weight_decay(args.weight_decay):g} "
+          f"(base {args.weight_decay:g}, independent weight-decay schedule); "
+          f"learning rate={state.learning_rate:g} "
+          f"(schedule={'cosine' if Experiment.ENABLE_LEARNING_RATE_DECAY else 'constant'}, "
+          f"initial {state.initial_learning_rate:g}, target {stop_epoch} epochs, "
+          f"independent of rollback), noise ceiling={state.max_noise_strength:g}",flush=True)
     last_progress=progress
+    interrupted = False
     try:
-        while epoch <= stop_epoch:
-            print(f"\n[EPOCH] {epoch} started | training {args.train_limit or len(train)} images",flush=True)
+        while state.logical_epoch < stop_epoch:
+            logical_epoch = state.logical_epoch + 1
+            state.set_epoch(logical_epoch, stop_epoch, schedule=schedule)
+            print(f"\n[EPOCH] {logical_epoch} started (attempt {epoch}) | "
+                  f"training {args.train_limit or len(train)} images | "
+                  f"learning rate={state.learning_rate:g} "
+                  f"weight decay={state.weight_decay(args.weight_decay):g}",flush=True)
             metrics = train_epoch(model, train, loss_fn, epoch=epoch,seed=seed,
                                   limit=args.train_limit,fixed_subset=args.fixed_subset,
                                   learning_rate=state.learning_rate,batch_size=args.batch_size,
@@ -635,37 +727,47 @@ def main(argv=None):
                                   checkpoint_callback=checkpoint,resume_progress=last_progress,
                                   progress_callback=log_progress,prefetch_batches=args.prefetch_batches,
                                   augmentation=config.get("augmentation"),
-                                  weight_decay=args.weight_decay)
+                                  weight_decay=state.weight_decay(args.weight_decay),
+                                  display_epoch=logical_epoch)
             last_progress=None
+            state.logical_epoch = logical_epoch
             append_metrics(args.output/"metrics.csv",epoch,"train",metrics)
-            print(f"[EPOCH] {epoch} training mean loss={metrics['total']:.5f}",flush=True)
+            print(f"[EPOCH] {logical_epoch} (attempt {epoch}) training mean loss={metrics['total']:.5f}",flush=True)
             # Save at epoch boundary BEFORE validation: no completed training progress is lost.
             checkpoint(epoch)
-            if val and (epoch % args.validate_every == 0 or epoch == stop_epoch):
+            if val and (logical_epoch % args.validate_every == 0 or logical_epoch == stop_epoch):
                 val_metrics=validate_epoch(model,val,loss_fn,epoch=epoch,
                                            limit=args.val_limit,seed=seed,log_every=args.log_every,
-                                           batch_size=args.batch_size,prefetch_batches=args.prefetch_batches)
+                                           batch_size=args.batch_size,prefetch_batches=args.prefetch_batches,
+                                           display_epoch=logical_epoch)
                 if val_metrics is not None:
                     append_metrics(args.output/"metrics.csv",epoch,"val",val_metrics)
                     value=val_metrics["total"]
-                    print(f"[VAL] epoch={epoch} mean total loss={value:.5f}",flush=True)
+                    print(f"[VAL] epoch={logical_epoch} attempt={epoch} mean total loss={value:.5f}",flush=True)
                     rolled_back = False
-                    if state.improved(epoch, value):
+                    new_best, new_candidate, should_rollback = state.observe_validation(epoch, value)
+                    if new_best:
                         save_checkpoint(args.output/"best.npz",model,config,loss_config,
                                         epoch,seed,best_val=state.best_val,training_options=options,
                                         training_state=state.to_dict())
                         print(f"[BEST] new lowest validation loss={value:.5f}",flush=True)
-                    elif state.missed():
-                        best_path = args.output / "best.npz"
-                        load_checkpoint(best_path, model)
+                    if new_candidate:
+                        save_checkpoint(candidate_path,model,config,loss_config,
+                                        epoch,seed,best_val=state.best_val,training_options=options,
+                                        training_state=state.to_dict())
+                    if should_rollback:
+                        load_checkpoint(candidate_path, model)
                         event = state.rolled_back(epoch)
                         perturb_filters(filter_objects(model), event["noise_strength"], seed,
                                         state.rollbacks)
                         rolled_back = True
                         print(f"[ROLLBACK] validation missed {state.patience} times; "
-                              f"restored epoch {event['best_epoch']} weights at epoch {epoch}; "
+                              f"restored lowest of those checks: epoch {event['selected_epoch']} "
+                              f"(validation {event['selected_val']:.5f}) at epoch {epoch}; "
+                              f"effective epoch reset to {state.logical_epoch}; "
                               f"learning rate {event['learning_rate_before']:g} -> "
                               f"{event['learning_rate_after']:g}; "
+                              f"weight decay {state.weight_decay(args.weight_decay):g}; "
                               f"weight/bias perturbation up to {100*event['noise_strength']:.3g}%", flush=True)
                     checkpoint(epoch)
                     if rolled_back:
@@ -673,10 +775,12 @@ def main(argv=None):
             compact_progress(progress_csv, epoch)
             epoch+=1
     except KeyboardInterrupt:
+        interrupted = True
         # Resume starts from the most recent saved position.
         print("\n[INTERRUPTED] Last periodic checkpoint remains available. "
               "Use --resume to recover it.",flush=True)
-    print(f"[DONE] completed requested epochs; elapsed={(time.monotonic()-started)/60:.2f} minutes; checkpoint={latest}",flush=True)
+    outcome = '[PAUSED] training interrupted' if interrupted else '[DONE] completed requested effective epochs'
+    print(f"{outcome}; elapsed={(time.monotonic()-started)/60:.2f} minutes; checkpoint={latest}",flush=True)
     return model
 
 
