@@ -29,7 +29,7 @@ from detectionLoss import DetectionLoss
 from experiment_config import ExperimentConfig
 from population_config import PopulationConfig
 from trainer import (CachedDataset, IndexedDataset, make_network, read_checkpoint,
-                     load_checkpoint, save_checkpoint, split_indices, train_epoch,
+                     filter_objects, load_checkpoint, save_checkpoint, split_indices, train_epoch,
                      validate_epoch, make_detection_metrics)
 from vocDataset import VOCDataset
 
@@ -53,17 +53,26 @@ def validate_settings(options):
     if options['MAX_ACTIVE_MEMBERS'] > options['POPULATION_SIZE']:
         raise ValueError('MAX_ACTIVE_MEMBERS cannot exceed POPULATION_SIZE')
     for key in ('TARGET_GPU_UTILIZATION','GPU_RESUME_TEMPERATURE','GPU_PAUSE_TEMPERATURE',
-                'GPU_WORK_SECONDS','GPU_COOL_SECONDS'):
+                'GPU_WORK_SECONDS','GPU_COOL_SECONDS','GPU_EMERGENCY_TEMPERATURE',
+                'GPU_EMERGENCY_RESUME_TEMPERATURE'):
         if not isinstance(options[key],(int,float)) or not math.isfinite(options[key]):
             raise ValueError(f'{key} must be finite')
     if not 0 < options['TARGET_GPU_UTILIZATION'] <= 100:
         raise ValueError('TARGET_GPU_UTILIZATION must be in (0, 100]')
     if not 0 < options['GPU_RESUME_TEMPERATURE'] < options['GPU_PAUSE_TEMPERATURE']:
         raise ValueError('GPU resume temperature must be lower than pause temperature')
+    if not (0 < options['GPU_EMERGENCY_RESUME_TEMPERATURE'] < options['GPU_RESUME_TEMPERATURE']
+            < options['GPU_PAUSE_TEMPERATURE'] < options['GPU_EMERGENCY_TEMPERATURE']):
+        raise ValueError('GPU temperature thresholds must increase from emergency resume to emergency pause')
     if min(options['GPU_WORK_SECONDS'], options['GPU_COOL_SECONDS']) <= 0:
         raise ValueError('GPU work/cool seconds must be positive')
     if options['POPULATION_SIZE'] < 3:
         raise ValueError('POPULATION_SIZE must be at least 3')
+    strengths = options.get('MEMBER_RANDOMNESS_STRENGTHS', (0.0,) * options['POPULATION_SIZE'])
+    if (not isinstance(strengths, (tuple, list)) or len(strengths) != options['POPULATION_SIZE']
+            or any(not isinstance(value, (int, float)) or not math.isfinite(value) or value < 0 or value > .25
+                   for value in strengths)):
+        raise ValueError('MEMBER_RANDOMNESS_STRENGTHS must give each member a finite strength in [0, 0.25]')
     fraction = options['REPLACE_FRACTION']
     if not isinstance(fraction, (int, float)) or not math.isfinite(fraction) or not 0 < fraction <= 1/3:
         raise ValueError('REPLACE_FRACTION must be in (0, 1/3]')
@@ -99,6 +108,20 @@ def replacement_pairs(scores, fraction=1/3, metric='loss'):
         if direction * scores[donor] < direction * scores[recipient]:
             pairs.append((recipient, donor))
     return pairs
+
+
+def perturb_model(model, strength, seed, generation):
+    """Apply reproducible relative Gaussian weight and bias noise to one swarm lane."""
+    if strength <= 0:
+        return
+    rng = np.random.default_rng(np.random.SeedSequence([int(seed), int(generation), 0x5A17]))
+    for layer in filter_objects(model):
+        weights = layer.weights
+        scale = rng.normal(0.0, strength, size=weights.shape).astype(np.float32)
+        weights += layer.xp.asarray(scale) * weights
+        # Biases initialized at zero still need a meaningful perturbation scale.
+        rms = float(layer.xp.sqrt(layer.xp.mean(weights * weights)))
+        layer.bias = layer.bias + layer.xp.asarray(rng.normal(0.0, strength * rms), dtype=layer.bias.dtype)
 
 
 class PopulationStore:
@@ -197,6 +220,16 @@ class PopulationRunner:
                 self.store.close(); raise ValueError('Not a supported population database')
             self.output = database.parent
             options = self.state['options']
+            # Apply current resource-duty settings on resume while preserving
+            # the saved model, optimizer progress, dataset, and training plan.
+            current = settings_snapshot(settings)
+            for key in ('TOTAL_EPOCHS', 'GPU_WORK_SECONDS', 'GPU_COOL_SECONDS',
+                        'GPU_EMERGENCY_TEMPERATURE', 'GPU_EMERGENCY_RESUME_TEMPERATURE',
+                        'SELECT_EVERY_VALIDATIONS', 'REPLACE_FRACTION', 'RANK_BY',
+                        'MEMBER_RANDOMNESS_STRENGTHS'):
+                options[key] = current[key]
+            self.state['options'] = options
+            self.store.commit(self.state)
             if initial_weights: raise ValueError('Resume cannot also initialize new weights')
         else:
             validate_settings(options)
@@ -206,10 +239,12 @@ class PopulationRunner:
             self.output.mkdir(parents=True, exist_ok=True)
             self.store = PopulationStore(self.output/'population.sqlite')
             self.state = None
-        # Older serial population databases retain their original execution mode.
+        # Older population databases predate explicit member exploration strengths.
         for key, value in settings_snapshot(PopulationConfig).items():
             if key not in options:
                 options[key] = 1 if key == 'MAX_ACTIVE_MEMBERS' else value
+        for member in (self.state or {}).get('members', []):
+            member.setdefault('randomness_strength', options['MEMBER_RANDOMNESS_STRENGTHS'][member['id']])
         validate_settings(options)
         self.options = options
         self.device = 'cuda' if options['ENABLE_CUDA'] else 'cpu'
@@ -247,6 +282,7 @@ class PopulationRunner:
         self.started = time.monotonic()
         (self.output/'weights').mkdir(exist_ok=True)
         if self.state:
+            (self.output/'population_config.json').write_text(json.dumps(options, indent=2)+'\n')
             for member in self.state['members']:
                 if not (self.output/member['checkpoint']).is_file():
                     raise FileNotFoundError(f"Missing population checkpoint: {member['checkpoint']}")
@@ -255,25 +291,24 @@ class PopulationRunner:
             self.state = dict(version=1, options=options, config=config, round=1,
                               validation_cycle=0, generation=0, members=[], best=None,
                               loss_factory=self.loss_name, data_signature=self.data_signature)
+            base_parameters = [(layer.weights.copy(), layer.bias.copy()) for layer in filter_objects(self.model)]
             for slot in range(options['POPULATION_SIZE']):
                 seed = options['SEED'] + slot*1_000_003
-                if not self.initial_weights:
-                    # Reinitialize the one resident network in place.
-                    fresh = make_network(config, seed, device='cpu')
-                    from trainer import filter_objects
-                    for target, source in zip(filter_objects(self.model), filter_objects(fresh), strict=True):
-                        target.weights[...] = target.xp.asarray(source.weights)
-                        target.bias = target.xp.asarray(source.bias)[()]
-                    del fresh
+                for layer, (weights, bias) in zip(filter_objects(self.model), base_parameters, strict=True):
+                    layer.weights[...] = weights
+                    layer.bias = bias.copy()
+                strength = options['MEMBER_RANDOMNESS_STRENGTHS'][slot]
+                perturb_model(self.model, strength, seed, 0)
                 member = dict(id=slot, seed=seed, completed=0, progress=None,
-                              validated_epoch=0, score=None, lineage=0)
+                              validated_epoch=0, score=None, lineage=0,
+                              randomness_strength=strength)
                 member['checkpoint'] = self._checkpoint(member, 0)
                 self.state['members'].append(member)
             self._commit()
             (self.output/'population_config.json').write_text(json.dumps(options, indent=2)+'\n')
         print(f"[POPULATION] {options['POPULATION_SIZE']} independent members; up to {options['MAX_ACTIVE_MEMBERS']} concurrent {self.device} workers; "
-              f"rank={options['RANK_BY']}; replace worst {int(options['POPULATION_SIZE']*options['REPLACE_FRACTION'])} "
-              f"every {options['SELECT_EVERY_VALIDATIONS']} validations", flush=True)
+              f"rank={options['RANK_BY']}; select each validation; "
+              f"member noise={options['MEMBER_RANDOMNESS_STRENGTHS']}", flush=True)
 
     def _checkpoint(self, member, completed, progress=None):
         relative = f"weights/m{member['id']:02d}_{uuid.uuid4().hex}.npz"
@@ -319,22 +354,31 @@ class PopulationRunner:
         event = None
         if cycle % self.options['SELECT_EVERY_VALIDATIONS'] == 0:
             before = copy.deepcopy(members)
-            scores = {m['id']:m['score'] for m in before}
-            pairs = replacement_pairs(scores, self.options['REPLACE_FRACTION'], self.options['RANK_BY'])
+            scores = {m['id']: m['score'] for m in before}
+            direction = 1 if self.options['RANK_BY'] == 'loss' else -1
+            best = min(before, key=lambda member: (direction * member['score'], member['id']))
+            # Member 0 is always the untouched control. Refresh only the worse of
+            # the two exploration lanes from this validation's winner.
+            explorers = [member for member in before if member['id'] != 0]
+            target_snapshot = max(explorers, key=lambda member: (direction * member['score'], member['id']))
             changes = []
-            by_id = {m['id']:m for m in before}
-            for recipient, donor in pairs:
-                target = next(m for m in members if m['id']==recipient)
-                source = by_id[donor]
-                # Immutable donor checkpoint can be shared without disk copies.
-                # Slot seed/history/schedule survive; next updates diverge.
-                target.update(checkpoint=source['checkpoint'], progress=None, score=source['score'],
-                              lineage=target['lineage']+1)
-                changes.append(dict(recipient=recipient, donor=donor, recipient_score=scores[recipient],
-                                    donor_score=scores[donor], lineage=target['lineage']))
+            if target_snapshot['id'] != best['id'] and direction * best['score'] < direction * target_snapshot['score']:
+                target = next(member for member in members if member['id'] == target_snapshot['id'])
+                source = next(member for member in members if member['id'] == best['id'])
+                load_checkpoint(self.output / source['checkpoint'], self.model)
+                target['lineage'] += 1
+                strength = self.options['MEMBER_RANDOMNESS_STRENGTHS'][target['id']]
+                perturb_model(self.model, strength, target['seed'], self.state['generation'] + 1)
+                target.update(checkpoint=self._checkpoint(target, epoch), progress=None, score=best['score'])
+                changes.append(dict(recipient=target['id'], donor=best['id'],
+                                    recipient_score=target_snapshot['score'], donor_score=best['score'],
+                                    lineage=target['lineage'], randomness_strength=strength))
             self.state['generation'] += 1
-            event = dict(cycle=cycle, epoch=epoch, metric=self.options['RANK_BY'], replacements=changes)
+            event = dict(cycle=cycle, epoch=epoch, metric=self.options['RANK_BY'],
+                         best_member=best['id'], best_score=best['score'], replacements=changes)
             print(f'[POPULATION SELECT] {json.dumps(event)}', flush=True)
+        else:
+            event = None
         self.state['validation_cycle'] = cycle
         self.state['round'] = epoch + 1
         self._commit(replacement=event)

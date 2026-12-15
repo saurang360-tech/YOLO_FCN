@@ -130,7 +130,8 @@ class ParallelPopulation:
         self.context=mp.get_context('spawn')
         self.resources=resources or GPUResources(self.options)
         self.workers=[];self.retired=set()
-        self.cool_until=None;self.work_started=time.monotonic();self.last_sample=0.
+        self.cool_until=None;self.emergency_cooling=False
+        self.work_started=time.monotonic();self.last_sample=0.
         self.latest=None;self.utilization=collections.deque(maxlen=8);self.pause_seconds=0.
         self.started=time.monotonic();self.max_busy=0
         self.trace=(self.output/'population_workers.jsonl').open('a',buffering=1)
@@ -184,12 +185,25 @@ class ParallelPopulation:
         self.last_sample=now;self.latest=self.resources.sample()
         sample=self.latest
         if sample is None:return
+        if sample['temperature']>self.options['GPU_EMERGENCY_TEMPERATURE']:
+            if not self.emergency_cooling:
+                self.emergency_cooling=True
+                if self.cool_until is None:
+                    self.cool_until=now+self.options['GPU_COOL_SECONDS']
+                self._pause(True)
+                self.event('emergency_cooling_started',temperature=sample['temperature'],
+                           resume_temperature=self.options['GPU_EMERGENCY_RESUME_TEMPERATURE'])
         if self.cool_until is None and (sample['temperature']>=self.options['GPU_PAUSE_TEMPERATURE'] or
                                        now-self.work_started>=self.options['GPU_WORK_SECONDS']):
             self.cool_until=now+self.options['GPU_COOL_SECONDS']
             self._pause(True);self.event('cooling_started',temperature=sample['temperature'])
         if self.cool_until is not None:
-            if now>=self.cool_until and sample['temperature']<=self.options['GPU_RESUME_TEMPERATURE']:
+            resume_at=(self.options['GPU_EMERGENCY_RESUME_TEMPERATURE'] if self.emergency_cooling
+                       else self.options['GPU_RESUME_TEMPERATURE'])
+            if now>=self.cool_until and sample['temperature']<=resume_at:
+                if self.emergency_cooling:
+                    self.event('emergency_cooling_finished',temperature=sample['temperature'])
+                    self.emergency_cooling=False
                 self._pause(False);self.cool_until=None;self.work_started=now
                 self.utilization.clear();self.event('cooling_finished',temperature=sample['temperature'])
         else:

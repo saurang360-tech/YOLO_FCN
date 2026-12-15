@@ -36,6 +36,23 @@ def note(message: str) -> None:
     print(f"[WATCHDOG {time.strftime('%F %T')}] {message}", flush=True)
 
 
+def configured_database(args: list[str], cwd: Path) -> Path | None:
+    """Resolve a population trainer's database, including its default launch."""
+    script_index = next((i for i, arg in enumerate(args)
+                         if Path(arg).name == 'population_train.py'), None)
+    if script_index is None:
+        return None
+    trailing = args[script_index + 1:]
+    if trailing and trailing[0] == '--dry-run':
+        return None
+    if trailing and not trailing[0].startswith('-'):
+        candidate = Path(trailing[0])
+        return (candidate if candidate.is_absolute() else cwd / candidate).resolve()
+    # `python population_train.py` uses PopulationConfig.OUTPUT by default.
+    from population_config import PopulationConfig
+    return (Path(PopulationConfig.OUTPUT) / 'population.sqlite').resolve()
+
+
 def trainer_pids(database: Path) -> list[int]:
     """Find only Python trainers whose positional database matches this run."""
     found = []
@@ -51,17 +68,12 @@ def trainer_pids(database: Path) -> list[int]:
             cwd = Path(os.readlink(entry / 'cwd'))
         except (OSError, UnicodeError):
             continue
-        script_index = next((i for i, arg in enumerate(args)
-                             if Path(arg).name == 'population_train.py'), None)
-        if not executable.startswith('python') or script_index is None:
+        if not executable.startswith('python'):
             continue
         try:
-            candidate = Path(args[script_index + 1])
-            if not candidate.is_absolute():
-                candidate = cwd / candidate
-            if candidate.resolve() == database.resolve():
+            if configured_database(args, cwd) == database.resolve():
                 found.append(pid)
-        except (ValueError, IndexError, OSError):
+        except (ValueError, IndexError, OSError, ImportError):
             continue
     return sorted(found)
 

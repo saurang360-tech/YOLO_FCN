@@ -3,9 +3,8 @@
     python trainer.py                    # fresh run with these settings
     python trainer.py runs/.../latest.npz # resume; no other flags required
 
-Strengths are fractions, not percentages: .05 means 5%. Epoch counts refer to
-retained progress; retries use extra attempts. Schedules use normalized progress
-so changing the dataset or batch size automatically changes update counts.
+Schedules use normalized epoch progress so changing the dataset or batch size
+automatically changes update counts.
 """
 
 import math
@@ -39,7 +38,7 @@ class ExperimentConfig:
     LOSS = {'box_weight': 5., 'class_weight': 1., 'positive_weight': 1.,
             'negative_weight': .25, 'collision': 'largest'}
 
-    # Epoch-based schedules. Rollbacks do not change their progress or strength.
+    # Epoch-based schedules.
     LEARNING_RATE = .001
     ENABLE_LEARNING_RATE_DECAY = True
     LEARNING_RATE_DECAY_POWER = 1.  # <1 retains more LR; >1 decays faster.
@@ -48,16 +47,6 @@ class ExperimentConfig:
     WEIGHT_DECAY = .0001  # Initial coefficient; biases are excluded.
     ENABLE_WEIGHT_DECAY_SCHEDULE = True
     WEIGHT_DECAY_POWER = 1.
-
-    # Validation-only retry selection and bounded exploration.
-    ENABLE_ROLLBACK = True
-    ROLLBACK_PATIENCE = 5
-    MAX_ROLLBACKS = 5  # Per stalled stretch; then commit its best and move on.
-    ENABLE_ROLLBACK_NOISE = True
-    INITIAL_NOISE = .01
-    RESUME_NOISE = None  # None preserves saved strength; a fraction overrides it.
-    MAX_NOISE = .05
-    NOISE_GAP_REMAINDER = .8  # Each rollback closes 20% of the remaining gap.
 
     # Throughput, progress, and crash recovery.
     ENABLE_PREFETCH = True
@@ -81,10 +70,6 @@ class ExperimentConfig:
                 or not math.isfinite(self.WEIGHT_DECAY_POWER) or self.WEIGHT_DECAY_POWER <= 0
                 or not 0 <= self.FINAL_LEARNING_RATE_FRACTION <= 1):
             raise ValueError('Decay powers must be positive and final LR fraction in [0, 1]')
-        if (not 0 <= self.INITIAL_NOISE <= self.MAX_NOISE <= 1
-                or not 0 < self.NOISE_GAP_REMAINDER <= 1
-                or self.ROLLBACK_PATIENCE < 0 or self.MAX_ROLLBACKS < 0):
-            raise ValueError('Noise bounds, boost fraction, and rollback counts are invalid')
         self.updates_per_epoch = math.ceil(self.training_images / self.batch_size)
         self.total_updates = self.updates_per_epoch * self.total_epochs
         self.radians_per_update = math.pi / self.total_updates

@@ -17,6 +17,14 @@ def test_loss_and_map_replace_worst_third_simultaneously():
     with pytest.raises(FloatingPointError):p.replacement_pairs({0:1.,1:float('nan'),2:2.})
 
 
+def test_scratch_swarm_uses_requested_randomness_lanes():
+    assert PopulationConfig.MODEL_CONFIG.name == 'model_config_8layer_224.json'
+    assert PopulationConfig.LEARNING_RATE == .005
+    assert PopulationConfig.LEARNING_RATE_DECAY_POWER == .5
+    assert PopulationConfig.MEMBER_RANDOMNESS_STRENGTHS == (.01, .025, .05)
+    assert PopulationConfig.INITIAL_WEIGHTS is None
+
+
 @pytest.mark.parametrize('key,value', [('POPULATION_SIZE',2),('SELECT_EVERY_VALIDATIONS',0),
     ('REPLACE_FRACTION',.5),('RANK_BY','accuracy'),('ENABLE_VALIDATION',False)])
 def test_invalid_settings_rejected(key,value):
@@ -50,6 +58,7 @@ def settings(tmp_path,epochs=2,cadence=1):
         ENABLE_CUDA=False
         MAX_ACTIVE_MEMBERS=1
         MODEL_CONFIG=path
+        INITIAL_WEIGHTS=None
         OUTPUT=tmp_path/'run'
         POPULATION_SIZE=3
         TOTAL_EPOCHS=epochs
@@ -102,9 +111,11 @@ def test_selection_cadence_and_recipient_stream_survive_replacement(tmp_path):
     event=json.loads(store.connection.execute('SELECT payload FROM replacements').fetchone()[0])
     assert event['cycle']==3 and event['replacements'][0]['recipient']==2
     assert event['replacements'][0]['donor']==0
-    assert state['members'][2]['checkpoint']==state['members'][0]['checkpoint']
+    assert state['members'][2]['checkpoint']!=state['members'][0]['checkpoint']
     assert state['members'][2]['seed']!=state['members'][0]['seed']
     assert state['members'][2]['completed']==3 and state['members'][2]['lineage']==1
+    assert state['members'][2]['randomness_strength']==.05
+    assert state['members'][0]['lineage']==0  # control lane is never replaced
     store.close()
 
 
@@ -152,7 +163,9 @@ def test_map_selection_and_fixed_validation_subset(tmp_path,monkeypatch):
     store=p.PopulationStore(cls.OUTPUT/'population.sqlite');state=store.read()
     event=json.loads(store.connection.execute('SELECT payload FROM replacements').fetchone()[0])
     assert event['metric']=='map50'
-    assert event['replacements'][0]['recipient']==0 and event['replacements'][0]['donor']==2
+    assert event['replacements'][0]['recipient']==1 and event['replacements'][0]['donor']==2
+    assert event['replacements'][0]['randomness_strength']==.025
+    assert state['members'][0]['lineage']==0
     assert state['best']['member']==2
     assert len(set(calls))==1
     store.close()
@@ -325,7 +338,7 @@ def test_temperature_guard_pauses_and_resumes_after_minimum_break(tmp_path,monke
     manager=parallel.ParallelPopulation(runner,resources=Resources())
     signals=[];monkeypatch.setattr(manager,'_pause',signals.append)
     manager._monitor()
-    assert manager.cool_until==130 and signals==[True]
-    now[0]=131.;manager._monitor()
+    assert manager.cool_until==100.+options['GPU_COOL_SECONDS'] and signals==[True]
+    now[0]=101.+options['GPU_COOL_SECONDS'];manager._monitor()
     assert manager.cool_until is None and signals==[True,False]
     manager.trace.close();manager.resource_file.close()

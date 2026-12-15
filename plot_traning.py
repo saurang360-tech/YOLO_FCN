@@ -1,15 +1,15 @@
-"""Watch training and validation loss/class error while trainer.py runs.
+"""Watch training and validation loss/detection mAP while trainer.py runs.
 
     python plot_traning.py --output runs/voc0712_6layer_aug_rot
     python plot_traning.py --output runs/voc0712_6layer_aug_rot --refresh-seconds 1
 """
 import argparse
 import csv
+import json
 from pathlib import Path
 
 import matplotlib.pyplot as plt
 from matplotlib.animation import FuncAnimation
-from rollback_training import epoch_coordinates, kept_epoch
 from experiment_config import ExperimentConfig
 
 
@@ -21,6 +21,91 @@ def read_csv(path):
             return list(csv.DictReader(handle))
     except (OSError, ValueError, csv.Error):
         return []
+
+
+def plot_population(output, refresh_seconds):
+    """Give each swarm member its own loss and validation-mAP graphs."""
+    config = output / 'population_config.json'
+    count = json.loads(config.read_text()).get('POPULATION_SIZE', 6) if config.exists() else 6
+    fig, axes = plt.subplots(count + 2, 2, figsize=(13, 9.5), squeeze=False)
+    fig.canvas.manager.set_window_title(f'YOLO_FCN swarm — {output}')
+    fig.suptitle('Swarm training and GPU hardware monitor', fontsize=14)
+    for member, (loss_ax, map_ax) in enumerate(axes[:count]):
+        loss_ax.set_title(f'Member {member}: loss'); loss_ax.set_ylabel('Loss')
+        loss_ax.set_xlabel('Epoch'); loss_ax.grid(alpha=.2)
+        map_ax.set_title(f'Member {member}: validation mAP@0.5')
+        map_ax.set_ylabel('mAP (%)'); map_ax.set_xlabel('Epoch'); map_ax.grid(alpha=.2)
+    hardware_axes = axes[count:]
+    hardware_titles = (
+        ('GPU temperature', 'Temperature (°C)'),
+        ('GPU utilization', 'Utilization (%)'),
+        ('GPU memory', 'Memory (MiB)'),
+        ('Swarm workers', 'Workers'),
+    )
+    for (ax, (title, ylabel)) in zip((axis for row in hardware_axes for axis in row), hardware_titles):
+        ax.set_title(title); ax.set_ylabel(ylabel); ax.set_xlabel('Elapsed minutes'); ax.grid(alpha=.2)
+    fig.tight_layout(rect=(0, 0, 1, .99))
+
+    def update(_):
+        for member, (loss_ax, map_ax) in enumerate(axes[:count]):
+            rows = read_csv(output / f'member_{member:02d}' / 'metrics.csv')
+            training = [(int(r['epoch']), float(r['total'])) for r in rows
+                        if r.get('phase') == 'train' and r.get('total')]
+            validation = [(int(r['epoch']), float(r['total'])) for r in rows
+                          if r.get('phase') == 'val' and r.get('total')]
+            maps = [(int(r['epoch']), 100 * float(r['map50'])) for r in rows
+                    if r.get('phase') == 'val' and r.get('map50') not in ('', None)]
+            loss_ax.clear(); map_ax.clear()
+            loss_ax.set_title(f'Member {member}: loss'); loss_ax.set_ylabel('Loss')
+            loss_ax.set_xlabel('Epoch'); loss_ax.grid(alpha=.2)
+            map_ax.set_title(f'Member {member}: validation mAP@0.5')
+            map_ax.set_ylabel('mAP (%)'); map_ax.set_xlabel('Epoch'); map_ax.grid(alpha=.2)
+            if training: loss_ax.plot(*zip(*training), label='Train')
+            if validation: loss_ax.plot(*zip(*validation), 'o-', label='Validation')
+            if training or validation: loss_ax.legend(loc='best')
+            if maps: map_ax.plot(*zip(*maps), 'o-', color='tab:green')
+            map_ax.set_ylim(0, max(.01, max((value for _, value in maps), default=0.) * 1.15))
+        resource_rows = read_csv(output / 'population_resources.csv')
+        resource_elapsed = []
+        resource_offset = 0.0
+        resource_last = None
+        for row in resource_rows:
+            try:
+                elapsed = float(row['elapsed_seconds'])
+            except (KeyError, TypeError, ValueError):
+                continue
+            if resource_last is not None and elapsed < resource_last:
+                resource_offset += resource_last
+            resource_elapsed.append(resource_offset + elapsed)
+            resource_last = elapsed
+        resource_columns = (
+            ('temperature_c', 'tab:red'), ('utilization_pct', 'tab:blue'),
+            ('memory_used_mib', 'tab:purple'), ('busy', 'tab:orange'),
+        )
+        for ax, (title, ylabel), (column, color) in zip(
+                (axis for row in hardware_axes for axis in row), hardware_titles, resource_columns):
+            ax.clear(); ax.set_title(title); ax.set_ylabel(ylabel)
+            ax.set_xlabel('Elapsed minutes'); ax.grid(alpha=.2)
+            pairs = [(elapsed / 60, float(row[column]))
+                     for elapsed, row in zip(resource_elapsed, resource_rows)
+                     if row.get(column) not in ('', None)]
+            if pairs: ax.plot(*zip(*pairs), color=color)
+            if column == 'temperature_c':
+                ax.axhline(74, color='orange', linestyle='--', linewidth=1, label='Pause 74°C')
+                ax.axhline(80, color='red', linestyle=':', linewidth=1, label='Emergency 80°C')
+                ax.legend(loc='best')
+            elif column == 'utilization_pct':
+                ax.axhline(75, color='gray', linestyle='--', linewidth=1, label='Target 75%')
+                ax.legend(loc='best')
+            elif column == 'busy':
+                ax.set_ylim(0, max(3, count))
+        fig.canvas.draw_idle()
+
+    animation = FuncAnimation(fig, update, interval=int(refresh_seconds * 1000),
+                              blit=False, cache_frame_data=False)
+    update(None)
+    plt.show()
+    return animation
 
 
 class ProgressTail:
@@ -112,45 +197,32 @@ def main():
     if not 0 < args.refresh_seconds <= 3600:
         parser.error('--refresh-seconds must be greater than 0 and at most 3600')
 
+    if (args.output / 'population.sqlite').is_file():
+        return plot_population(args.output, args.refresh_seconds)
+
     fig, (ax, ax_error) = plt.subplots(2, 1, figsize=(10, 7), sharex=True)
     fig.canvas.manager.set_window_title(f'YOLO_FCN live training — {args.output}')
     fig.subplots_adjust(bottom=.12, hspace=.28)
-    ax.set_title('YOLO_FCN training — live loss and class error')
+    ax.set_title('YOLO_FCN training — live loss and validation mAP')
     ax.set_ylabel('Loss')
     line, = ax.plot([], [], label='Training mean loss')
-    pruned_line, = ax.plot([], [], color='red', alpha=.3, linewidth=1,
-                           label='Discarded training attempt')
     live_line, = ax.plot([], [], color=line.get_color(), alpha=.65, linewidth=1)
-    val_markers, = ax.plot([], [], 'o', color='tab:green', label='Validation loss (epoch end)')
-    pruned_val, = ax.plot([], [], 'o', color='red', alpha=.5, markersize=4,
-                          label='Discarded validation')
-    selected_val, = ax.plot([], [], 'o', color='orange', markersize=6,
-                            label='Selected retry checkpoint', zorder=5)
-    committed_val, = ax.plot([], [], 'o', color='black', markersize=6,
-                             label='Retry limit: best committed', zorder=6)
+    val_markers, = ax.plot([], [], 'o-', color='tab:green', label='Validation loss')
     ax.legend()
-    ax_error.set_xlabel('Effective epoch (rewinds to selected checkpoint on rollback)')
-    ax_error.set_ylabel('Wrong class (%)')
-    ax_error.set_ylim(0, 100)
-    error_line, = ax_error.plot([], [], label='Training class error')
-    pruned_error_line, = ax_error.plot([], [], color='red', alpha=.3, linewidth=1)
-    live_error_line, = ax_error.plot([], [], color=error_line.get_color(), alpha=.65, linewidth=1)
-    val_error_markers, = ax_error.plot([], [], 'o', color='tab:green', label='Validation class error (epoch end)')
-    pruned_val_error, = ax_error.plot([], [], 'o', color='red', alpha=.5, markersize=4)
-    selected_val_error, = ax_error.plot([], [], 'o', color='orange', markersize=6,
-                                      label='Selected retry checkpoint', zorder=5)
-    committed_val_error, = ax_error.plot([], [], 'o', color='black', markersize=6,
-                                        label='Retry limit: best committed', zorder=6)
+    ax_error.set_xlabel('Epoch')
+    ax_error.set_ylabel('mAP@0.5 (%) ↑')
+    ax_error.set_ylim(0, 1)
+    ax_error.ticklabel_format(axis='y', style='plain', useOffset=False)
+    val_error_markers, = ax_error.plot([], [], 'o-', color='tab:green',
+                                      label='Validation mAP@0.5')
     ax_error.legend()
     status = fig.text(.10, .025, 'Waiting for progress.csv...', fontsize=9)
     progress = ProgressTail()
     metrics_stamp = None
     metrics = []
-    events_stamp = None
-    events = []
 
     def update(_):
-        nonlocal metrics_stamp, metrics, events_stamp, events
+        nonlocal metrics_stamp, metrics
         progress.read(args.output / 'progress.csv')
         metrics_path = args.output / 'metrics.csv'
         try:
@@ -161,142 +233,42 @@ def main():
         if stamp != metrics_stamp:
             metrics = read_csv(metrics_path)
             metrics_stamp = stamp
-        events_path = args.output / 'rollback_events.csv'
-        try:
-            stat = events_path.stat()
-            event_stamp = (stat.st_size, stat.st_mtime_ns)
-        except OSError:
-            event_stamp = None
-        if event_stamp != events_stamp:
-            events = read_csv(events_path)
-            events_stamp = event_stamp
-
         if not progress.points:
-            return (line, pruned_line, live_line, val_markers, pruned_val,
-                    error_line, pruned_error_line, live_error_line,
-                    val_error_markers, pruned_val_error, selected_val, selected_val_error, status)
-        pruned_epochs = set()
-        selected_epochs = set()
-        for event in events:
-            try:
-                pruned_epochs.update(range(int(event['start_epoch']), int(event['end_epoch']) + 1))
-                if event.get('kind') != 'give_up':
-                    selected_epochs.add(int(event.get('selected_epoch') or event['best_epoch']))
-            except (KeyError, ValueError):
-                continue
-        compact_mode = events_path.is_file()
-        coordinates = epoch_coordinates(progress.latest_epoch, events)
-        if compact_mode:
-            train_rows = []
-            completed_epochs = set()
-            for record in metrics:
-                if record.get('phase') != 'train':
-                    continue
-                try:
-                    epoch = int(record['epoch'])
-                    train_rows.append((coordinates[epoch], float(record['total']),
-                                       float(record['class_error_pct']) if record.get('class_error_pct') else None,
-                                       epoch))
-                    completed_epochs.add(epoch)
-                except (KeyError, ValueError):
-                    continue
-            # Reconnect every new blue branch to its actual restored checkpoint.
-            by_epoch = {row[3]: row for row in train_rows}
-            roots = {int(event['trigger_epoch']) + 1:
-                     by_epoch.get(int(event.get('selected_epoch') or event['best_epoch']))
-                     for event in events}
-            for event in events:
-                if event.get('kind') == 'give_up':
-                    root = roots.get(int(event['trigger_epoch']) + 1)
-                    if root is not None:
-                        roots[int(event['trigger_epoch']) + 1] = (
-                            coordinates[int(event['trigger_epoch'])], *root[1:])
-            anchored = []
-            for row in train_rows:
-                root = roots.get(row[3])
-                if root is not None:
-                    anchored.append(root)
-                anchored.append(row)
-            train_rows = anchored
-            line.set_data([p[0] for p in train_rows],
-                          [p[1] if p[3] not in pruned_epochs else float('nan') for p in train_rows])
-            pruned_line.set_data([p[0] for p in train_rows],
-                                 [p[1] if p[3] in pruned_epochs else float('nan') for p in train_rows])
-            error_line.set_data([p[0] for p in train_rows],
-                                [p[2] if p[3] not in pruned_epochs and p[2] is not None
-                                 else float('nan') for p in train_rows])
-            pruned_error_line.set_data([p[0] for p in train_rows],
-                                       [p[2] if p[3] in pruned_epochs and p[2] is not None
-                                        else float('nan') for p in train_rows])
-            active = [p for p in progress.points
-                      if p[3] == progress.latest_epoch and p[3] not in completed_epochs]
-            if active:
-                root_epoch = roots.get(progress.latest_epoch) or by_epoch.get(progress.latest_epoch - 1)
-                live_line.set_data(
-                    ([root_epoch[0]] if root_epoch else []) +
-                    [coordinates[p[3]] - 1 + p[4] / (p[5] or progress.max_images) for p in active],
-                    ([root_epoch[1]] if root_epoch else []) + [p[1] for p in active])
-            else:
-                live_line.set_data([], [])
-            live_error = [p for p in active if p[2] is not None]
-            live_error_line.set_data(
-                [coordinates[p[3]] - 1 + p[4] / (p[5] or progress.max_images) for p in live_error],
-                [p[2] for p in live_error])
-        else:
-            line.set_data([coordinates[p[3]] for p in progress.points], [p[1] for p in progress.points])
-            error_points = [p for p in progress.points if p[2] is not None]
-            error_line.set_data([coordinates[p[3]] for p in error_points], [p[2] for p in error_points])
-
+            return (line, live_line, val_markers, val_error_markers, status)
+        line.set_data([p[3] - 1 + p[4] / (p[5] or progress.max_images)
+                       for p in progress.points], [p[1] for p in progress.points])
+        live_points = [p for p in progress.points if p[3] == progress.latest_epoch]
+        live_line.set_data([p[3] - 1 + p[4] / (p[5] or progress.max_images)
+                            for p in live_points], [p[1] for p in live_points])
         validation = []
-        validation_error = []
-        discarded_validation = []
-        discarded_error = []
-        selected_validation = []
-        selected_error = []
-        committed_validation = []
-        committed_error = []
+        validation_map = []
         for record in metrics:
             if record.get('phase') != 'val':
                 continue
             try:
                 epoch = int(record['epoch'])
-                position = coordinates[epoch]
-                target = (discarded_validation if epoch in pruned_epochs else
-                          selected_validation if epoch in selected_epochs else validation)
-                target.append((position, float(record['total'])))
-                if record.get('class_error_pct'):
-                    error_target = (discarded_error if epoch in pruned_epochs else
-                                    selected_error if epoch in selected_epochs else validation_error)
-                    error_target.append((position, float(record['class_error_pct'])))
+                validation.append((epoch, float(record['total'])))
+                if record.get('map50') not in (None, ''):
+                    validation_map.append((epoch, 100. * float(record['map50'])))
             except (KeyError, ValueError):
                 continue
-        val_by_epoch = {int(record['epoch']): record for record in metrics
-                        if record.get('phase') == 'val'}
-        for event in events:
-            if event.get('kind') == 'give_up':
-                position = coordinates.get(int(event['trigger_epoch']))
-                if position is None:
-                    continue
-                committed_validation.append((position, float(event['selected_val'])))
-                selected_record = val_by_epoch.get(int(event['selected_epoch']), {})
-                if selected_record.get('class_error_pct'):
-                    committed_error.append((position, float(selected_record['class_error_pct'])))
-        for artist, pairs in ((val_markers, validation), (pruned_val, discarded_validation),
-                              (val_error_markers, validation_error), (pruned_val_error, discarded_error),
-                              (selected_val, selected_validation), (selected_val_error, selected_error),
-                              (committed_val, committed_validation), (committed_val_error, committed_error)):
+        for artist, pairs in ((val_markers, validation), (val_error_markers, validation_map)):
             artist.set_data(*zip(*pairs)) if pairs else artist.set_data([], [])
+        ax_error.set_ylim(0, max(.001, max((y for _, y in validation_map), default=0.) * 1.15))
+        latest_map = next((r['map50'] for r in reversed(metrics)
+                           if r.get('phase') == 'val' and r.get('map50') not in (None, '')), None)
+        ax_error.set_title(
+            f'Latest validation mAP@0.5: {100. * float(latest_map):.5f}% — higher is better'
+            if latest_map is not None else 'Waiting for validation mAP', fontsize=10)
         ax.relim()
         ax.autoscale_view()
+        ax_error.relim()
+        ax_error.autoscale_view(scalex=False, scaley=False)
         status.set_text(
             f'{progress.count} log points ({len(progress.points)} displayed); '
-            f'effective epoch {kept_epoch(progress.latest_epoch, events)} '
-            f'(attempt {progress.latest_epoch}) | {len(events)} rollbacks | '
-            f'refresh every {args.refresh_seconds:g}s'
+            f'epoch {progress.latest_epoch} | refresh every {args.refresh_seconds:g}s'
         )
-        return (line, pruned_line, live_line, val_markers, pruned_val,
-                error_line, pruned_error_line, live_error_line,
-                val_error_markers, pruned_val_error, selected_val, selected_val_error, status)
+        return (line, live_line, val_markers, val_error_markers, status)
 
     animation = FuncAnimation(fig, update, interval=int(args.refresh_seconds * 1000),
                               blit=False, cache_frame_data=False)

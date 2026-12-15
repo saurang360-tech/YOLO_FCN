@@ -10,7 +10,7 @@ Edit **`ExperimentConfig` in [`experiment_config.py`](experiment_config.py)**.
 The current preset uses eight convolution layers with mixed 2×2/3×3 filters,
 224×224 inputs, a 28×28 grid, batch 32, and a target of 1700 effective epochs.
 It contains the dataset/model/output paths, epoch target, batch size, loss and
-augmentation strengths, learning-rate and weight-decay curves, retry selection,
+augmentation strengths, learning-rate and weight-decay curves, swarm selection,
 noise growth, logging/checkpoint intervals, and enable switches. The schedule is
 initialized from the training image count, batch size, and effective epoch
 budget; changing the dataset does not change the schedule's relative duration.
@@ -71,8 +71,9 @@ It pauses only its own workers. Runtime samples are saved in
 Parallelism is verified, but no end-to-end speedup factor is claimed.
 
 Training, loss, augmentation and decay settings inherit `ExperimentConfig`;
-population settings can override them. This wrapper uses population replacement
-in place of member-local rollback/noise, keeping members on a common epoch timeline.
+population settings can override them. This wrapper compares all members at
+every validation barrier and refreshes the weaker exploration lane from the
+current validation winner, while keeping the control lane and epoch timeline.
 The normal `trainer.py` behavior and CPU calculations are unchanged. Experimental
 loss changes are not enabled by this addition; they can be applied to the shared
 loss implementation or supplied through `PopulationRunner`'s loss factory.
@@ -236,33 +237,20 @@ python trainer.py --device cuda --config model_config_6layer.json \
 
 The 10% holdout is selected reproducibly using `--seed`. See
 [`TRAINING_IMPROVEMENTS.md`](TRAINING_IMPROVEMENTS.md) for what to test next and why.
-Five consecutive validation checks without improvement trigger a retry. The
-trainer restores the lowest-loss checkpoint **among those five checks**, keeps
-all progress through that point, and discards only the suffix after it. The
-selected point becomes the next retry baseline; `best.npz` separately preserves
-the all-time lowest validation loss. Selection uses validation loss only.
-`rollback_candidate.npz` holds just the current window's best weights, so five
-candidate checkpoints do not accumulate. Old runs start a fresh window on their
-first restart because previous candidate weights were never stored.
+The standard single-model trainer proceeds forward without rolling back. For
+controlled exploration, use `population_train.py`: three members begin from the
+same weights, member 0 remains an unperturbed control, and members 1 and 2 use
+separate relative-noise strengths. At each validation, the worst exploration
+lane can be refreshed from the current validation winner and perturbed according
+to its configured strength. Selection currently ranks by validation loss; the
+population configuration can switch to mAP later.
 
-The effective epoch count rewinds to the selected checkpoint. A separate attempt
-ID keeps new image orders/augmentation seeds unique and logs unambiguous.
-Retries consume wall time without advancing retained progress. After five
-selections in one stalled stretch, the trainer restores the best checkpoint
-found in that search and continues forward without noise or another rewind.
-The plot marks that forced continuation black. Further retries are disabled
-until validation improves beyond the selected baseline. `MAX_ROLLBACKS` controls
-this per-stretch limit; zero retains the unlimited policy.
-
-Learning rate and weight decay follow smooth cosine schedules over the highest
-effective epoch reached, independent of rollback count. They weaken toward zero
-near the configured epoch target; repeated retries at one point do not keep
-reducing them. Random perturbations alone increase on rollback: their starting
-strength is 1%, with each retry closing 20% of the remaining gap to the 5% cap.
-Set the corresponding `ENABLE_*` switches or strengths in `ExperimentConfig`.
-The restored model trains on newly shuffled batches. `best.npz` is never
-perturbed. Checkpoint metadata preserves retry, schedule, and epoch state for
-crash recovery. Running processes adopt edits only after restart.
+Learning rate and weight decay follow smooth cosine schedules over the run's
+epoch target. They weaken toward zero near the configured epoch target. The
+swarm's two exploration lanes receive configurable relative weight and bias
+noise when refreshed; the control lane remains unperturbed. Checkpoint metadata
+preserves schedule and epoch state for crash recovery. Running processes adopt
+edits only after restart.
 The six-layer config now enables box-aware training augmentation: independent
 50% chances of a horizontal flip and a 90°, 180°, or 270° rotation, plus up to
 15% brightness and contrast variation and 10% saturation variation. Bounding
@@ -314,9 +302,6 @@ compatible driver and wheel versions.
 | `--no-validation` | Off | Skip validation. Only the training split is required. |
 | `--learning-rate RATE` | `0.001` | Initial update step size; cosine decay follows effective progress. |
 | `--weight-decay RATE` | `0.0001` | Initial weight shrinkage coefficient; its own cosine curve weakens it. |
-| `--rollback-noise FRACTION` | `0.01` | Initial random strength; `0` disables perturbation. |
-| `--rollback-max-noise FRACTION` | `0.05` | Ceiling for gradually increasing random strength. |
-| `--rollback-noise-factor F` | `0.8` | Fraction of the remaining gap to the ceiling after a retry. |
 | `--seed N` | `42` | Weight initialization and training order for a fresh model. |
 | `--output PATH` | `runs/voc0712_experiment` | Directory for checkpoints and CSV logs. |
 | `--resume PATH` | None | Continue from the epoch or image position in a checkpoint. |
@@ -445,16 +430,9 @@ The plot reads `progress.csv` for training loss and `metrics.csv` for
 validation markers. It refreshes every five seconds and reads only new
 progress rows after startup. Use `--refresh-seconds 1` for faster updates.
 New runs keep the first and last detailed progress point per completed epoch;
-`metrics.csv` already holds the epoch mean. The x-axis shows effective epochs.
-After rollback the discarded suffix stays visible in translucent red, the
-selected validation point is orange, the five-retry forced continuation is black,
-and the new blue branch starts from the
-same effective epoch. Historical attempts retain their original values. `rollback_events.csv` contains just the small reset log;
-no additional weight files are created.
-The lower panel shows class error percentage: the share of assigned,
-non-difficult objects whose predicted class is wrong. This does not measure
-bounding-box accuracy or false positives. Older logs do not contain historical
-class error values; new training entries include them.
+`metrics.csv` already holds the epoch mean. The x-axis shows forward-only
+epochs. The lower panel shows validation mAP@0.5; older logs without mAP leave
+those points blank.
 Keep `--log-every` above zero when you want live training points. Use the
 Matplotlib toolbar to pan, zoom, or restore the full plot.
 
