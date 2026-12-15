@@ -17,12 +17,29 @@ def test_loss_and_map_replace_worst_third_simultaneously():
     with pytest.raises(FloatingPointError):p.replacement_pairs({0:1.,1:float('nan'),2:2.})
 
 
+def test_weighted_validation_score_normalizes_loss_and_map_before_blending():
+    metrics = {
+        0: {'total': 1., 'map50': .1},
+        1: {'total': 2., 'map50': .9},
+        2: {'total': 3., 'map50': .5},
+    }
+    scores = p.weighted_validation_scores(metrics, 40, 60)
+    assert scores[1] == pytest.approx(.8)  # Best mAP outweighs, but does not erase, loss.
+    assert scores[0] == pytest.approx(.4)  # Best loss, weakest mAP.
+    assert scores[2] == pytest.approx(.3)
+    with pytest.raises(FloatingPointError):
+        p.weighted_validation_scores({0: {'total': 1, 'map50': float('nan')}})
+
+
 def test_scratch_swarm_uses_requested_randomness_lanes():
     assert PopulationConfig.MODEL_CONFIG.name == 'model_config_8layer_224.json'
     assert PopulationConfig.LEARNING_RATE == .005
     assert PopulationConfig.LEARNING_RATE_DECAY_POWER == .5
     assert PopulationConfig.MEMBER_RANDOMNESS_STRENGTHS == (.01, .025, .05)
     assert PopulationConfig.INITIAL_WEIGHTS is None
+    assert PopulationConfig.RANK_BY == 'weighted'
+    assert PopulationConfig.LOSS_SELECTION_WEIGHT == 40
+    assert PopulationConfig.MAP_SELECTION_WEIGHT == 60
 
 
 @pytest.mark.parametrize('key,value', [('POPULATION_SIZE',2),('SELECT_EVERY_VALIDATIONS',0),
@@ -61,6 +78,7 @@ def settings(tmp_path,epochs=2,cadence=1):
         INITIAL_WEIGHTS=None
         OUTPUT=tmp_path/'run'
         POPULATION_SIZE=3
+        RANK_BY='loss'
         TOTAL_EPOCHS=epochs
         BATCH_SIZE=2
         TRAIN_FRACTION=.75

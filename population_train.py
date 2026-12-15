@@ -78,12 +78,18 @@ def validate_settings(options):
         raise ValueError('REPLACE_FRACTION must be in (0, 1/3]')
     if int(options['POPULATION_SIZE'] * fraction) < 1:
         raise ValueError('Population/fraction must replace at least one member')
-    if options['RANK_BY'] not in ('loss', 'map50'):
-        raise ValueError("RANK_BY must be 'loss' or 'map50'")
+    if options['RANK_BY'] not in ('loss', 'map50', 'weighted'):
+        raise ValueError("RANK_BY must be 'loss', 'map50', or 'weighted'")
     if not options['ENABLE_VALIDATION']:
         raise ValueError('Population selection requires validation')
-    if options['RANK_BY'] == 'map50' and not options['ENABLE_DETECTION_METRICS']:
+    if options['RANK_BY'] in ('map50', 'weighted') and not options['ENABLE_DETECTION_METRICS']:
         raise ValueError('mAP selection requires ENABLE_DETECTION_METRICS')
+    if options['RANK_BY'] == 'weighted':
+        for key in ('LOSS_SELECTION_WEIGHT', 'MAP_SELECTION_WEIGHT'):
+            if not isinstance(options.get(key), (int, float)) or not math.isfinite(options[key]) or options[key] < 0:
+                raise ValueError(f'{key} must be a finite nonnegative number')
+        if options['LOSS_SELECTION_WEIGHT'] + options['MAP_SELECTION_WEIGHT'] <= 0:
+            raise ValueError('Weighted selection needs a positive combined weight')
     if options['INITIAL_WEIGHTS'] and options['RESUME_WEIGHTS']:
         raise ValueError('Choose initial weights or a population resume database')
 
@@ -108,6 +114,30 @@ def replacement_pairs(scores, fraction=1/3, metric='loss'):
         if direction * scores[donor] < direction * scores[recipient]:
             pairs.append((recipient, donor))
     return pairs
+
+
+def weighted_validation_scores(metrics_by_member, loss_weight=40, map_weight=60):
+    """Blend normalized loss quality and mAP quality at one validation barrier.
+
+    Loss is inverted (lower is better), while mAP stays higher-is-better. Each
+    is min-max scaled across the swarm because their raw units differ greatly.
+    A metric with no spread contributes a neutral 0.5 to every member.
+    """
+    if not metrics_by_member or loss_weight < 0 or map_weight < 0 or loss_weight + map_weight <= 0:
+        raise ValueError('Need validation metrics and positive nonnegative weights')
+    losses = {slot: float(values['total']) for slot, values in metrics_by_member.items()}
+    maps = {slot: float(values['map50']) for slot, values in metrics_by_member.items()}
+    if any(not math.isfinite(value) for value in (*losses.values(), *maps.values())):
+        raise FloatingPointError('Weighted validation metrics must be finite')
+    lo_loss, hi_loss = min(losses.values()), max(losses.values())
+    lo_map, hi_map = min(maps.values()), max(maps.values())
+    loss_span, map_span = hi_loss - lo_loss, hi_map - lo_map
+    denom = float(loss_weight + map_weight)
+    return {
+        slot: (loss_weight * ((hi_loss - loss) / loss_span if loss_span else .5)
+               + map_weight * ((value - lo_map) / map_span if map_span else .5)) / denom
+        for slot, (loss, value) in ((slot, (losses[slot], maps[slot])) for slot in losses)
+    }
 
 
 def perturb_model(model, strength, seed, generation):
@@ -226,6 +256,7 @@ class PopulationRunner:
             for key in ('TOTAL_EPOCHS', 'GPU_WORK_SECONDS', 'GPU_COOL_SECONDS',
                         'GPU_EMERGENCY_TEMPERATURE', 'GPU_EMERGENCY_RESUME_TEMPERATURE',
                         'SELECT_EVERY_VALIDATIONS', 'REPLACE_FRACTION', 'RANK_BY',
+                        'LOSS_SELECTION_WEIGHT', 'MAP_SELECTION_WEIGHT',
                         'MEMBER_RANDOMNESS_STRENGTHS'):
                 options[key] = current[key]
             self.state['options'] = options
@@ -335,16 +366,22 @@ class PopulationRunner:
     def _record_validation(self, member, epoch, values):
         if not values or any(not math.isfinite(float(v)) for v in values.values()):
             raise FloatingPointError('Nonfinite population validation metrics')
-        score = values['total' if self.options['RANK_BY']=='loss' else 'map50']
+        if self.options['RANK_BY'] == 'weighted':
+            score = None  # Needs all members' metrics at the validation barrier.
+            member['validation_metrics'] = {'total': values['total'], 'map50': values['map50']}
+        else:
+            score = values['total' if self.options['RANK_BY']=='loss' else 'map50']
         member.update(validated_epoch=epoch, score=score)
         best = self.state['best']
         direction = 1 if self.options['RANK_BY']=='loss' else -1
-        if best is None or direction*score < direction*best['score']:
+        if self.options['RANK_BY'] != 'weighted' and (best is None or direction*score < direction*best['score']):
             self.state['best'] = dict(checkpoint=member['checkpoint'], score=score,
                                       member=member['id'], epoch=epoch)
         self._commit(metrics=[(member['id'],epoch,'val',values)])
+        suffix = (f" weighted_pending=loss{self.options['LOSS_SELECTION_WEIGHT']}/map{self.options['MAP_SELECTION_WEIGHT']}"
+                  if self.options['RANK_BY']=='weighted' else '')
         print(f"[POPULATION VAL] member={member['id']} epoch={epoch} loss={values['total']:.5f} "
-              f"mAP={values.get('map50',float('nan')):.6f}", flush=True)
+              f"mAP={values.get('map50',float('nan')):.6f}{suffix}", flush=True)
 
     def _selection(self, epoch):
         members = self.state['members']
@@ -354,8 +391,18 @@ class PopulationRunner:
         event = None
         if cycle % self.options['SELECT_EVERY_VALIDATIONS'] == 0:
             before = copy.deepcopy(members)
-            scores = {m['id']: m['score'] for m in before}
-            direction = 1 if self.options['RANK_BY'] == 'loss' else -1
+            if self.options['RANK_BY'] == 'weighted':
+                scores = weighted_validation_scores(
+                    {m['id']: m['validation_metrics'] for m in before},
+                    self.options['LOSS_SELECTION_WEIGHT'], self.options['MAP_SELECTION_WEIGHT'])
+                for member in members:
+                    member['score'] = scores[member['id']]
+                for member in before:
+                    member['score'] = scores[member['id']]
+                direction = -1
+            else:
+                scores = {m['id']: m['score'] for m in before}
+                direction = 1 if self.options['RANK_BY'] == 'loss' else -1
             best = min(before, key=lambda member: (direction * member['score'], member['id']))
             # Member 0 is always the untouched control. Refresh only the worse of
             # the two exploration lanes from this validation's winner.
@@ -373,9 +420,16 @@ class PopulationRunner:
                 changes.append(dict(recipient=target['id'], donor=best['id'],
                                     recipient_score=target_snapshot['score'], donor_score=best['score'],
                                     lineage=target['lineage'], randomness_strength=strength))
+            if self.options['RANK_BY'] == 'weighted':
+                self.state['best'] = dict(checkpoint=best['checkpoint'], score=best['score'],
+                    member=best['id'], epoch=epoch, metric='weighted',
+                    loss=best['validation_metrics']['total'], map50=best['validation_metrics']['map50'])
             self.state['generation'] += 1
             event = dict(cycle=cycle, epoch=epoch, metric=self.options['RANK_BY'],
-                         best_member=best['id'], best_score=best['score'], replacements=changes)
+                         best_member=best['id'], best_score=best['score'], scores=scores,
+                         loss_weight=self.options['LOSS_SELECTION_WEIGHT'] if self.options['RANK_BY']=='weighted' else None,
+                         map_weight=self.options['MAP_SELECTION_WEIGHT'] if self.options['RANK_BY']=='weighted' else None,
+                         replacements=changes)
             print(f'[POPULATION SELECT] {json.dumps(event)}', flush=True)
         else:
             event = None
