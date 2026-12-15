@@ -1,5 +1,48 @@
 # YOLO_FCN experiment log
 
+## 2026-12-15 — scratch swarm result and fresh eight-layer run
+
+The three-member six-layer scratch swarm started from random weights with
+relative perturbations **1% / 2.5% / 5%**. It completed **678 epochs** before
+being stopped; the last full validation was epoch **675**. The best validation
+loss was **2.4583** (member 1, epoch 390). The best mAP@0.5 was **2.576%**
+(member 0, epoch 640). At the last validation, losses were **2.5263 / 2.5508 /
+2.5253**, and mAP@0.5 was **2.018% / 1.859% / 2.217%**. Training loss near the
+end was about **2.06**, so the train/validation gap remained; mAP improved early
+and then fluctuated at a low level. This is a plateau, not a strong accuracy
+gain. The selection ran **135** times. The GPU plot stayed well below the 74°C
+pause and 80°C emergency limits.
+
+![Six-layer scratch swarm through epoch 678 with validation loss, mAP and hardware](docs/plots/population_scratch_swarm_1_2p5_5_stopped_2026-12-15.png)
+
+The next run uses the original eight-layer mixed 2×2/3×3 architecture:
+**224×224 input → 28×28 grid, 410,281 parameters**, combined VOC 2007+2012
+data, batch **32**, three members, 1,700 epochs and validation every five
+epochs. It starts from **fresh random weights**; no six-layer weights are
+reused. Member perturbation strengths remain **1% / 2.5% / 5%**, with selection
+by validation loss after every validation. The starting learning rate is now
+**0.005**. Its cosine decay uses power **0.5** instead of 1.0, retaining more
+learning rate later in training (for example, about 70.7% of the initial rate
+at halfway, versus 50% with power 1); it still reaches zero at the planned end.
+The 60-second work / 40-second cooldown remains active, along with the 74°C
+pause, **80°C emergency pause until the GPU reaches 25°C**, and watchdog.
+
+Output: `runs/population_voc0712_8layer_224_swarm3_scratch_lr005_slowdecay`.
+
+All older run checkpoint files and regenerable image-cache files under `runs/`
+were cleared before launch, freeing **4.75 GiB**; recorded metrics and plots
+were kept. The new population database confirms fresh initialization, the
+8-layer 224×224 architecture, three members, LR **0.005**, decay power **0.5**,
+and the requested **0.01 / 0.025 / 0.05** perturbation strengths. Training,
+the watchdog, the five-second live plot, and the GPU monitor are open. At the
+first resource check, two workers were active at about **50°C** and **5.3 GiB**
+GPU memory used; the emergency pause remains set to **80°C**, with restart only
+after cooling to **25°C**.
+
+![Previous run at epoch 280](docs/plots/population_voc0712_6layer_epoch280_desktop.png)
+
+![Stopped seeded continuation and its validation plot](docs/plots/population_swarm_seeded_run_stopped_2026-12-15.png)
+
 ## 2026-12-14 — normalization, focal loss, learning rates and CUDA sweep
 
 Nine completed small-network cases; one focal seed repeat failed GPU allocation. Seed-42 best validation mAP: baseline **0.078%**, balanced BCE **0.402%**, positive-normalized BCE **0.480%**, focal **0.485%**. Focal seed 44 reached **0.682%**. Normalization alone nearly matched focusing; objectness improved substantially, classification and box generalization barely moved. Lower fixed learning rates did not win within the tested budget. These are preliminary subset results, not main-model accuracy.
