@@ -78,13 +78,13 @@ def validate_settings(options):
         raise ValueError('REPLACE_FRACTION must be in (0, 1/3]')
     if int(options['POPULATION_SIZE'] * fraction) < 1:
         raise ValueError('Population/fraction must replace at least one member')
-    if options['RANK_BY'] not in ('loss', 'map50', 'weighted'):
-        raise ValueError("RANK_BY must be 'loss', 'map50', or 'weighted'")
+    if options['RANK_BY'] not in ('loss', 'map50', 'weighted', 'delta_weighted'):
+        raise ValueError("RANK_BY must be 'loss', 'map50', 'weighted', or 'delta_weighted'")
     if not options['ENABLE_VALIDATION']:
         raise ValueError('Population selection requires validation')
-    if options['RANK_BY'] in ('map50', 'weighted') and not options['ENABLE_DETECTION_METRICS']:
+    if options['RANK_BY'] in ('map50', 'weighted', 'delta_weighted') and not options['ENABLE_DETECTION_METRICS']:
         raise ValueError('mAP selection requires ENABLE_DETECTION_METRICS')
-    if options['RANK_BY'] == 'weighted':
+    if options['RANK_BY'] in ('weighted', 'delta_weighted'):
         for key in ('LOSS_SELECTION_WEIGHT', 'MAP_SELECTION_WEIGHT'):
             if not isinstance(options.get(key), (int, float)) or not math.isfinite(options[key]) or options[key] < 0:
                 raise ValueError(f'{key} must be a finite nonnegative number')
@@ -138,6 +138,24 @@ def weighted_validation_scores(metrics_by_member, loss_weight=40, map_weight=60)
                + map_weight * ((value - lo_map) / map_span if map_span else .5)) / denom
         for slot, (loss, value) in ((slot, (losses[slot], maps[slot])) for slot in losses)
     }
+
+
+def weighted_delta_scores(current_by_member, previous_by_member, loss_weight=40, map_weight=60):
+    """Rank members by normalized improvement since their previous validation."""
+    deltas = {}
+    for slot, current in current_by_member.items():
+        previous = previous_by_member.get(slot)
+        if previous is None:
+            deltas[slot] = {'loss': 0.0, 'map50': 0.0}
+        else:
+            deltas[slot] = {
+                'loss': float(current['total']) - float(previous['total']),
+                'map50': float(current['map50']) - float(previous['map50']),
+            }
+    scores = weighted_validation_scores(
+        {slot: {'total': value['loss'], 'map50': value['map50']}
+         for slot, value in deltas.items()}, loss_weight, map_weight)
+    return scores, deltas
 
 
 def perturb_model(model, strength, seed, generation):
@@ -260,6 +278,23 @@ class PopulationRunner:
                         'MEMBER_RANDOMNESS_STRENGTHS'):
                 options[key] = current[key]
             self.state['options'] = options
+            if options['RANK_BY'] == 'delta_weighted' and not self.state.get('delta_selection_version'):
+                # Resume the prior absolute-score run. For the lane replaced at
+                # its last validation, use the donor's metrics as the new model's
+                # comparison anchor rather than the retired model's old metrics.
+                for member in self.state['members']:
+                    member['delta_reference'] = copy.deepcopy(member.get('validation_metrics'))
+                row = self.store.connection.execute(
+                    'SELECT payload FROM replacements ORDER BY cycle DESC LIMIT 1').fetchone()
+                if row:
+                    last_event = json.loads(row[0])
+                    by_id = {member['id']: member for member in self.state['members']}
+                    for change in last_event.get('replacements', []):
+                        recipient = by_id.get(change['recipient'])
+                        donor = by_id.get(change['donor'])
+                        if recipient is not None and donor is not None:
+                            recipient['delta_reference'] = copy.deepcopy(donor.get('validation_metrics'))
+                self.state['delta_selection_version'] = 1
             self.store.commit(self.state)
             if initial_weights: raise ValueError('Resume cannot also initialize new weights')
         else:
@@ -369,17 +404,21 @@ class PopulationRunner:
         if self.options['RANK_BY'] == 'weighted':
             score = None  # Needs all members' metrics at the validation barrier.
             member['validation_metrics'] = {'total': values['total'], 'map50': values['map50']}
+        elif self.options['RANK_BY'] == 'delta_weighted':
+            score = None  # Deltas are ranked only once all members reach the barrier.
+            member['current_validation_metrics'] = {'total': values['total'], 'map50': values['map50']}
         else:
             score = values['total' if self.options['RANK_BY']=='loss' else 'map50']
         member.update(validated_epoch=epoch, score=score)
         best = self.state['best']
         direction = 1 if self.options['RANK_BY']=='loss' else -1
-        if self.options['RANK_BY'] != 'weighted' and (best is None or direction*score < direction*best['score']):
+        if self.options['RANK_BY'] not in ('weighted', 'delta_weighted') and (
+                best is None or direction*score < direction*best['score']):
             self.state['best'] = dict(checkpoint=member['checkpoint'], score=score,
                                       member=member['id'], epoch=epoch)
         self._commit(metrics=[(member['id'],epoch,'val',values)])
         suffix = (f" weighted_pending=loss{self.options['LOSS_SELECTION_WEIGHT']}/map{self.options['MAP_SELECTION_WEIGHT']}"
-                  if self.options['RANK_BY']=='weighted' else '')
+                  if self.options['RANK_BY'] in ('weighted', 'delta_weighted') else '')
         print(f"[POPULATION VAL] member={member['id']} epoch={epoch} loss={values['total']:.5f} "
               f"mAP={values.get('map50',float('nan')):.6f}{suffix}", flush=True)
 
@@ -391,7 +430,19 @@ class PopulationRunner:
         event = None
         if cycle % self.options['SELECT_EVERY_VALIDATIONS'] == 0:
             before = copy.deepcopy(members)
-            if self.options['RANK_BY'] == 'weighted':
+            delta_values = None
+            if self.options['RANK_BY'] == 'delta_weighted':
+                current = {m['id']: m['current_validation_metrics'] for m in before}
+                previous = {m['id']: m.get('delta_reference') for m in before}
+                scores, delta_values = weighted_delta_scores(
+                    current, previous, self.options['LOSS_SELECTION_WEIGHT'],
+                    self.options['MAP_SELECTION_WEIGHT'])
+                for member in members:
+                    member['score'] = scores[member['id']]
+                for member in before:
+                    member['score'] = scores[member['id']]
+                direction = -1
+            elif self.options['RANK_BY'] == 'weighted':
                 scores = weighted_validation_scores(
                     {m['id']: m['validation_metrics'] for m in before},
                     self.options['LOSS_SELECTION_WEIGHT'], self.options['MAP_SELECTION_WEIGHT'])
@@ -417,18 +468,32 @@ class PopulationRunner:
                 strength = self.options['MEMBER_RANDOMNESS_STRENGTHS'][target['id']]
                 perturb_model(self.model, strength, target['seed'], self.state['generation'] + 1)
                 target.update(checkpoint=self._checkpoint(target, epoch), progress=None, score=best['score'])
+                if self.options['RANK_BY'] == 'delta_weighted':
+                    target['delta_reference'] = copy.deepcopy(best['current_validation_metrics'])
                 changes.append(dict(recipient=target['id'], donor=best['id'],
                                     recipient_score=target_snapshot['score'], donor_score=best['score'],
                                     lineage=target['lineage'], randomness_strength=strength))
-            if self.options['RANK_BY'] == 'weighted':
+            if self.options['RANK_BY'] == 'delta_weighted':
+                for member in members:
+                    member['delta_reference'] = copy.deepcopy(member['current_validation_metrics'])
+                if changes:
+                    recipient = next(m for m in members if m['id'] == changes[0]['recipient'])
+                    donor = next(m for m in before if m['id'] == changes[0]['donor'])
+                    recipient['delta_reference'] = copy.deepcopy(donor['current_validation_metrics'])
+                self.state['best'] = dict(checkpoint=best['checkpoint'], score=best['score'],
+                    member=best['id'], epoch=epoch, metric='delta_weighted',
+                    loss=best['current_validation_metrics']['total'],
+                    map50=best['current_validation_metrics']['map50'])
+            elif self.options['RANK_BY'] == 'weighted':
                 self.state['best'] = dict(checkpoint=best['checkpoint'], score=best['score'],
                     member=best['id'], epoch=epoch, metric='weighted',
                     loss=best['validation_metrics']['total'], map50=best['validation_metrics']['map50'])
             self.state['generation'] += 1
             event = dict(cycle=cycle, epoch=epoch, metric=self.options['RANK_BY'],
                          best_member=best['id'], best_score=best['score'], scores=scores,
-                         loss_weight=self.options['LOSS_SELECTION_WEIGHT'] if self.options['RANK_BY']=='weighted' else None,
-                         map_weight=self.options['MAP_SELECTION_WEIGHT'] if self.options['RANK_BY']=='weighted' else None,
+                         deltas=delta_values,
+                         loss_weight=self.options['LOSS_SELECTION_WEIGHT'] if self.options['RANK_BY'] in ('weighted','delta_weighted') else None,
+                         map_weight=self.options['MAP_SELECTION_WEIGHT'] if self.options['RANK_BY'] in ('weighted','delta_weighted') else None,
                          replacements=changes)
             print(f'[POPULATION SELECT] {json.dumps(event)}', flush=True)
         else:

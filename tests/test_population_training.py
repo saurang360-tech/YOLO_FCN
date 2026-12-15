@@ -31,13 +31,29 @@ def test_weighted_validation_score_normalizes_loss_and_map_before_blending():
         p.weighted_validation_scores({0: {'total': 1, 'map50': float('nan')}})
 
 
+def test_weighted_delta_score_rewards_loss_drop_and_map_gain():
+    current = {
+        0: {'total': .8, 'map50': .3},
+        1: {'total': 1.1, 'map50': .6},
+    }
+    previous = {
+        0: {'total': 1., 'map50': .2},
+        1: {'total': 1., 'map50': .2},
+    }
+    scores, deltas = p.weighted_delta_scores(current, previous, 40, 60)
+    assert deltas[0] == {'loss': pytest.approx(-.2), 'map50': pytest.approx(.1)}
+    assert deltas[1] == {'loss': pytest.approx(.1), 'map50': pytest.approx(.4)}
+    assert scores[1] == pytest.approx(.6)  # 60% mAP gain outweighs 40% loss regression.
+    assert scores[0] == pytest.approx(.4)
+
+
 def test_scratch_swarm_uses_requested_randomness_lanes():
     assert PopulationConfig.MODEL_CONFIG.name == 'model_config_8layer_224.json'
     assert PopulationConfig.LEARNING_RATE == .005
     assert PopulationConfig.LEARNING_RATE_DECAY_POWER == .5
     assert PopulationConfig.MEMBER_RANDOMNESS_STRENGTHS == (.01, .025, .05)
     assert PopulationConfig.INITIAL_WEIGHTS is None
-    assert PopulationConfig.RANK_BY == 'weighted'
+    assert PopulationConfig.RANK_BY == 'delta_weighted'
     assert PopulationConfig.LOSS_SELECTION_WEIGHT == 40
     assert PopulationConfig.MAP_SELECTION_WEIGHT == 60
 

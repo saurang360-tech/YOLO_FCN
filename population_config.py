@@ -27,7 +27,7 @@ class PopulationConfig(ExperimentConfig):
     GPU_COOL_SECONDS = 40
     REPLACE_FRACTION = 1 / 3
     SELECT_EVERY_VALIDATIONS = 1  # Compare and refresh the swarm at every validation.
-    RANK_BY = 'weighted'  # 40% normalized loss quality + 60% normalized mAP.
+    RANK_BY = 'delta_weighted'  # 40% validation-loss improvement + 60% mAP improvement.
     LOSS_SELECTION_WEIGHT = 40
     MAP_SELECTION_WEIGHT = 60
     CONTROL_RANDOMNESS_STRENGTH = .01

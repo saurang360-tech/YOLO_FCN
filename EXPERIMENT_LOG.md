@@ -19,9 +19,8 @@ The next run uses the original eight-layer mixed 2×2/3×3 architecture:
 **224×224 input → 28×28 grid, 410,281 parameters**, combined VOC 2007+2012
 data, batch **32**, three members, 1,700 epochs and validation every five
 epochs. It starts from **fresh random weights**; no six-layer weights are
-reused. Member perturbation strengths remain **1% / 2.5% / 5%**, with selection
-by validation loss after every validation. The starting learning rate is now
-**0.005**. Its cosine decay uses power **0.5** instead of 1.0, retaining more
+reused. Member perturbation strengths remain **1% / 2.5% / 5%**. The starting
+learning rate is **0.005**. Its cosine decay uses power **0.5** instead of 1.0, retaining more
 learning rate later in training (for example, about 70.7% of the initial rate
 at halfway, versus 50% with power 1); it still reaches zero at the planned end.
 The 60-second work / 40-second cooldown remains active, along with the 74°C
@@ -38,6 +37,40 @@ the watchdog, the five-second live plot, and the GPU monitor are open. At the
 first resource check, two workers were active at about **50°C** and **5.3 GiB**
 GPU memory used; the emergency pause remains set to **80°C**, with restart only
 after cooling to **25°C**.
+
+## 2026-12-15 — delta-based swarm selection
+
+The eight-layer run first selected models using absolute validation metrics:
+40% normalized loss quality and 60% normalized mAP@0.5. At epoch 20, member 1
+was selected (loss **3.35154**, mAP **0.1137%**) over member 0 (loss **3.26753**,
+mAP **0.0446%**) and member 2 (loss **3.03876**, mAP **0.0303%**). This showed
+that absolute weighted selection could favor higher mAP even when loss was
+worse, but did not measure which member had improved more since the prior
+validation.
+
+Beginning with the next validation, selection uses each member's change from
+its previous validation:
+
+- `loss_delta = current_loss - previous_loss`; a **negative** value is better.
+- `map_delta = current_map50 - previous_map50`; a **positive** value is better.
+
+The loss and mAP deltas are independently min-max normalized across the three
+members at each validation barrier, then blended as **40% loss improvement /
+60% mAP improvement**. The selected member is the highest combined score; the
+worse exploration lane is refreshed from it as before. When a lane is replaced,
+its next comparison baseline is set to the donor's last validation metrics,
+avoiding comparison against the retired model's history. At the switch, the
+run resumed from its existing population checkpoints with the delta baseline
+migrated from epoch 20.
+
+At epoch 25, member 0 won with a composite score of **0.60** and was copied into
+member 2. Member 0's validation loss improved by **0.28461** (delta **−0.28461**)
+and mAP@0.5 rose by **0.09277 percentage points** (delta **+0.00092774** in
+fractional mAP). Member 1 had the largest loss reduction (**−0.36363**) but its
+mAP fell (**−0.00046492**); member 2, compared against its donor's epoch-20
+baseline, also had falling loss (**−0.34985**) and falling mAP (**−0.00041050**).
+The 60% mAP-improvement share therefore selected member 0 despite its smaller
+loss reduction. The run continued from epoch 26 after this selection.
 
 ![Previous run at epoch 280](docs/plots/population_voc0712_6layer_epoch280_desktop.png)
 
