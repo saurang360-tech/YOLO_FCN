@@ -1,5 +1,84 @@
 # YOLO_FCN experiment log
 
+## 2026-12-16 — pretrained eight-layer solo run stopped and assessed
+
+Stopped by user request during **epoch 235**, after **234 completed epochs**;
+last full validation **epoch 230**. SIGINT confirmed safe interruption. Latest
+checkpoint retains epoch 234 and partial epoch 235 through **11,264/14,893**
+images. All source backbone weights, latest/best checkpoints, caches and run
+data are preserved. No new training launched and no program code changed.
+
+Setup: single `trainer.py` on CUDA, `model_config_8layer_224.json`, backbone
+`checkpoints/natural_images_224_backbone.npz`, fresh random detection head,
+224×224 RGB → 28×28 grid, 410,281 parameters; VOC0712 14,893/1,655 seeded
+split, batch 32, configured target 1,700 epochs, momentum 0.9, LR 0.001 with
+cosine power 1, weight decay 0.0001, augmentation and balanced objectness.
+Validation every five epochs; checkpoints every 256 images or 300 seconds.
+Continuous single-model training without swarm duty cycle or population
+watchdog. Output: `runs/voc0712_8layer_224_pretrained_single_20261216`.
+
+Results:
+- Latest and highest validation **mAP@0.5 2.6343% at epoch 230**;
+  validation total loss **2.87172**, objectness **0.40985**, box **0.13833**,
+  classification **1.77021**.
+- Lowest validation loss **2.84114 at epoch 210**, with mAP **2.4999%**;
+  `best.npz` retains this loss-selected checkpoint, not the peak-mAP weights.
+- Last completed training loss **2.70308 at epoch 234**. Latest validation
+  exceeds this by about 0.169, but the epochs differ and training augmentation
+  limits the comparison. Mild generalization gap; no clear severe overfitting.
+- Elapsed trainer time at stop: **246.77 minutes**, including initialization,
+  training, validation and I/O. Run was interrupted, not completed.
+
+User interpretation: the CNN initialization was very poor, did not yield much
+improvement, and the finer grid brought little gain. The measured practical
+outcome supports disappointment: this larger pretrained model peaked below
+the balanced six-layer swarm's **3.0294%** by **0.3951 percentage points
+(13.0% relative)** despite more completed epochs. It did not approach the hoped-
+for 10% mAP. However, poor classifier/backbone quality is a hypothesis: correct
+loading was verified, but this comparison does not establish transfer quality.
+There was no matched scratch single-model control, and architecture, LR,
+momentum, loss and swarm selection differ across historical comparisons.
+The grid's isolated effect therefore cannot be measured from these runs.
+
+The previous eight-layer scratch swarm peaked at **1.2400%**, so this run
+achieved **1.3943 percentage points more (112.4% relative)**, although that is
+also confounded and cannot be credited solely to pretraining. Validation mAP
+was still trending upward near the stop (epochs 220/225/230:
+**2.5447% / 2.6079% / 2.6343%**). Thus this is a weak absolute detection result
+and no demonstrated advantage over the smaller swarm, rather than evidence
+that pretraining or the finer grid cannot help or that the final peak was reached.
+
+[Archived configuration, metrics and checkpoint metadata](docs/benchmarks/pretrained_single_stopped_2026-12-16/)
+
+![Final live loss and validation mAP screenshot](docs/plots/pretrained_single_stopped_2026-12-16.png)
+
+## 2026-12-16 — pretrained eight-layer single-model CUDA run started
+
+User requested `trainer.py --device cuda --config model_config_8layer_224.json
+--init-backbone checkpoints/natural_images_224_backbone.npz --dataset
+VOCdevkit/VOC0712 --output runs/voc0712_8layer_224_pretrained_single_20261216`.
+Backbone import validated and the trainer confirmed loaded backbone weights,
+preserved random detection head, and a fresh run. No population runner used.
+224×224 RGB → 28×28 grid, 410,281 parameters; 14,893/1,655 seeded split,
+batch 32, configured 1,700 epochs, momentum 0.9, LR 0.001 cosine power 1,
+weight decay 0.0001, augmentation and balanced objectness enabled. Validation
+and mAP every five epochs; checkpoints every 256 images or 300 seconds.
+
+User preference: **all future single-model runs run continuously, without the
+60-second work / 40-second cooldown cycle**. The single runner already has no
+such duty cycle. GPU monitor remains open. The existing watchdog is population-
+only and was not attached; single-model training has no automatic thermal pause.
+GPU was idle at 30°C before launch. Training and live plot launched in separate
+Kitty windows; confirmed epoch 1 training progress. Validation/best checkpoint
+not yet available at startup. No program code changed for this launch.
+
+Synthetic CUDA batch-32 benchmark, five samples after three warmups with
+synchronization per stage: median forward 0.5234 ms/image; backward
+1.0046 ms/image, amortized across batch; excludes loading, loss and updates.
+Initial estimate 30–90 seconds/epoch excludes validation and proved optimistic
+for cold-cache startup: first 200 images reported approximately 5–7 minutes
+per epoch. Steady-state timing remains unmeasured.
+
 ## 2026-12-16 — balanced six-layer detector stopped for CNN pretraining
 
 Stopped detector watchdog first, then sent SIGINT to its trainer at the user's

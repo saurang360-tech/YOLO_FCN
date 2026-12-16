@@ -1,0 +1,190 @@
+{
+  "version": 1,
+  "config": {
+    "input_shape": [
+      3,
+      224,
+      224
+    ],
+    "grid_size": 28,
+    "num_classes": 20,
+    "architecture": [
+      {
+        "filter_groups": [
+          {
+            "count": 8,
+            "kernel": 2
+          },
+          {
+            "count": 16,
+            "kernel": 3
+          }
+        ],
+        "padding": "same",
+        "activation": "relu",
+        "pool": {
+          "kernel": 2,
+          "stride": 2
+        }
+      },
+      {
+        "filter_groups": [
+          {
+            "count": 16,
+            "kernel": 2
+          },
+          {
+            "count": 32,
+            "kernel": 3
+          }
+        ],
+        "padding": "same",
+        "activation": "relu",
+        "pool": {
+          "kernel": 2,
+          "stride": 2
+        }
+      },
+      {
+        "filter_groups": [
+          {
+            "count": 24,
+            "kernel": 2
+          },
+          {
+            "count": 48,
+            "kernel": 3
+          }
+        ],
+        "padding": "same",
+        "activation": "relu",
+        "pool": null
+      },
+      {
+        "filter_groups": [
+          {
+            "count": 32,
+            "kernel": 2
+          },
+          {
+            "count": 64,
+            "kernel": 3
+          }
+        ],
+        "padding": "same",
+        "activation": "relu",
+        "pool": {
+          "kernel": 2,
+          "stride": 2
+        }
+      },
+      {
+        "filter_groups": [
+          {
+            "count": 32,
+            "kernel": 2
+          },
+          {
+            "count": 64,
+            "kernel": 3
+          }
+        ],
+        "padding": "same",
+        "activation": "relu",
+        "pool": null
+      },
+      {
+        "filter_groups": [
+          {
+            "count": 48,
+            "kernel": 2
+          },
+          {
+            "count": 96,
+            "kernel": 3
+          }
+        ],
+        "padding": "same",
+        "activation": "relu",
+        "pool": null
+      },
+      {
+        "filter_groups": [
+          {
+            "count": 48,
+            "kernel": 2
+          },
+          {
+            "count": 96,
+            "kernel": 3
+          }
+        ],
+        "padding": "same",
+        "activation": "relu",
+        "pool": null
+      },
+      {
+        "filter_groups": [
+          {
+            "count": 25,
+            "kernel": 1
+          }
+        ],
+        "padding": "same",
+        "activation": "linear",
+        "pool": null
+      }
+    ],
+    "augmentation": {
+      "horizontal_flip_prob": 0.5,
+      "rotation_prob": 0.5,
+      "brightness": 0.15,
+      "contrast": 0.15,
+      "saturation": 0.1
+    }
+  },
+  "loss_config": {
+    "box_weight": 5.0,
+    "class_weight": 1.0,
+    "positive_weight": 1.0,
+    "negative_weight": 0.25,
+    "collision": "largest",
+    "balance_objectness": true
+  },
+  "epoch": 234,
+  "seed": 42,
+  "num_filters": 649,
+  "progress": {
+    "epoch": 235,
+    "seen": 11264,
+    "total": 14893,
+    "sums": {
+      "total": 30470.8698676154,
+      "objectness": 4657.425020880066,
+      "box": 1537.3180157449679,
+      "classification": 18126.854755682813,
+      "class_errors": 14162.0,
+      "positives": 27369.0,
+      "negatives": 8798831.0,
+      "ignored_cells": 4776.0,
+      "dropped_collisions": 107.0
+    }
+  },
+  "best_val": 2.8411437487944373,
+  "training_options": {
+    "train_limit": 0,
+    "fixed_subset": false,
+    "train_fraction": 0.9,
+    "batch_size": 32,
+    "val_limit": 0,
+    "no_validation": false,
+    "weight_decay": 0.0001,
+    "validate_every": 5,
+    "dataset": "/home/Amus/Projects/YOLO_FCN/VOCdevkit/VOC0712"
+  },
+  "training_state": {
+    "completed_epoch": 234,
+    "best_val": 2.8411437487944373
+  },
+  "optimizer_momentum": 0.9
+}
