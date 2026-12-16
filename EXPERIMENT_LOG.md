@@ -1,5 +1,97 @@
 # YOLO_FCN experiment log
 
+## 2026-12-16 — balanced six-layer detector stopped for CNN pretraining
+
+Stopped detector watchdog first, then sent SIGINT to its trainer at the user's
+request to free resources for CNN pretraining. No CNN processes were signaled.
+All three members completed **209 epochs**; epoch **210** was interrupted.
+Trainer confirmed its last committed batch was safe. All member checkpoints
+and the selected best checkpoint are retained. Plot and monitor windows remain.
+
+Last full validation: **epoch 205**. Member 0/1/2 validation loss:
+**2.96435 / 2.95874 / 3.09138**; mAP@0.5:
+**2.8738% / 2.2854% / 2.8241%**. Run peak mAP@0.5 was
+**3.0294%**, member 2 at epoch 190. Selected `best.npz` points to
+member 0 at epoch 205, using delta-weighted selection; it does not represent
+the all-time highest mAP. Late train loss was approximately 2.83. Validation
+fluctuated with a modest gap; peak accuracy improved beyond the earlier
+2.609% snapshot, so that earlier snapshot did not establish the final peak.
+No stall was apparent. The run used plain SGD; locally implemented momentum
+0.9 was not applied to its running processes. This run did not finish its
+1,700-epoch target. Its fresh six-layer setup is recorded below.
+
+[Preserved manifest and complete member metrics](docs/benchmarks/population_6layer_balanced_stopped_2026-12-16/)
+
+![Final visible loss, mAP and hardware plots](docs/plots/population_6layer_balanced_stopped_2026-12-16.png)
+
+## 2026-12-16 — SGD momentum implementation prepared
+
+Explicitly requested SGD momentum 0.9 is now the default for new runs.
+Classical velocity accumulation includes weight decay for weights only;
+biases also use momentum. CPU, CUDA, mixed-kernel branches, serial population
+and parallel workers share the update. Checkpoints retain velocities; loading
+legacy weights clears velocities instead of inheriting another member's state.
+Legacy population runs retain plain SGD on resume. The current six-layer run
+was not stopped, restarted or changed; no momentum experiment has launched.
+
+Validation: analytic two-step updates, mixed-branch checkpoint continuation,
+legacy velocity reset, CPU/CUDA agreement, legacy population compatibility,
+plus existing training, core, population, CUDA and configuration tests passed.
+The prior population-config assertion was updated to the requested six-layer
+preset. The proposed pretraining source was found at
+`/home/Amus/Projects/natural-images-cnn-main`; its grayscale classification
+architecture is incompatible with direct loading into the current RGB detector.
+That repository was inspected only; pretraining work is not implemented.
+
+## 2026-12-16 — proposed follow-up experiments (not launched)
+
+Keep the current run unchanged. After it finishes, consider a fresh controlled
+comparison reducing negative/background objectness weight from 0.25 to 0.125;
+hold architecture, seed, split, LR, selection and training budget fixed. Check
+held-out mAP and false positives, not loss alone. This is a hypothesis, not an
+approved launch. Earlier runs differ in LR/selection, so the current improvement
+cannot be attributed solely to balanced objectness from this comparison.
+
+Paper reference: Long, Shelhamer and Darrell, CVPR 2015, *Fully Convolutional
+Networks for Semantic Segmentation*:
+https://www.cv-foundation.org/openaccess/content_cvpr_2015/papers/Long_Fully_Convolutional_Networks_2015_CVPR_paper.pdf
+
+Ideas to investigate separately: pretrained classification features (section 4.1),
+skip fusion of shallow detail and deeper semantics (4.2), and in-network
+upsampling (3.3). Their task is pixel segmentation, not bounding-box detection;
+benefits for this detector are hypotheses. These are larger changes requiring
+support review and user authorization before code changes. Loss weighting and
+sampling are discussed in 3.4, but sampling did not improve their convergence.
+No training settings or program code changed for these notes.
+
+## 2026-12-15 — fresh six-layer balanced-objectness swarm launched
+
+Started after update `b66c8fb3`, with balanced objectness enabled. Fresh random
+weights; six-layer 128×128 → 14×14 model (221,161 parameters), 20 classes,
+VOC07+12 seeded 14,893/1,655 split, augmentation, batch 32, 1,700 epochs.
+Three members use 1%/2.5%/5% perturbations and delta-weighted selection
+(40% loss / 60% mAP); LR 0.005 with cosine power 0.5. Validation every five
+epochs; checkpoints every eight batches or 300 seconds, retaining latest
+member weights and the selected best. Output:
+`runs/population_voc0712_6layer_swarm3_scratch_balanced_lr005_20261215`.
+
+GPU controls retain 75% target utilization, 60/40-second work/cooldown,
+74/65°C pause/resume, 80/25°C emergency pause/resume, 3,072 MiB worker pool
+cap, 768 MiB context allowance per worker and 768 MiB reserve. GPU was 29°C
+before launch. Training, plot and watchdog were launched in separate visible
+Kitty windows; the existing GPU monitor remains running. Startup verified
+three workers on epoch 1, fresh checkpoint files, correct architecture and
+balanced-objectness setting. No validation result is available at startup.
+
+Synthetic batch-32 GPU benchmark: ten samples after five warmups, synchronized
+before/after each stage, median forward **2.465 ms/batch (0.0770 ms/image)**,
+backward **6.441 ms/batch (0.2013 ms/image)**; excludes loading, loss and updates.
+Initial epoch estimate was 30–90 seconds/member or 1–3 minutes/swarm round,
+excluding validation. Cold-cache startup ETA was already about 2–3 minutes
+per member, so the initial estimate is optimistic; steady-state timing remains
+unmeasured. This is an active run, not a completed result. Only population
+architecture/output settings were changed; program code was not edited.
+
 ## 2026-12-15 — eight-layer swarm stopped; weights cleared by request
 
 Stopped by user request during epoch **172**, after all three members completed

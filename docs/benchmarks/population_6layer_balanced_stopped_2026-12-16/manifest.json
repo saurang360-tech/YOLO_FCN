@@ -1,0 +1,290 @@
+{
+  "version": 1,
+  "options": {
+    "ROOT": "/home/Amus/Projects/YOLO_FCN",
+    "MODEL_CONFIG": "/home/Amus/Projects/YOLO_FCN/model_config_6layer.json",
+    "DATASET": "/home/Amus/Projects/YOLO_FCN/VOCdevkit/VOC0712",
+    "OUTPUT": "/home/Amus/Projects/YOLO_FCN/runs/population_voc0712_6layer_swarm3_scratch_balanced_lr005_20261215",
+    "RESUME_WEIGHTS": null,
+    "INITIAL_WEIGHTS": null,
+    "ENABLE_CUDA": true,
+    "TOTAL_EPOCHS": 1700,
+    "BATCH_SIZE": 32,
+    "TRAIN_FRACTION": 0.9,
+    "TRAIN_LIMIT": 0,
+    "VALIDATION_LIMIT": 0,
+    "SEED": 42,
+    "FIXED_SUBSET": false,
+    "ENABLE_VALIDATION": true,
+    "ENABLE_DETECTION_METRICS": true,
+    "VALIDATE_EVERY_EPOCHS": 5,
+    "ENABLE_AUGMENTATION": true,
+    "AUGMENTATION": {
+      "horizontal_flip_prob": 0.5,
+      "rotation_prob": 0.5,
+      "brightness": 0.15,
+      "contrast": 0.15,
+      "saturation": 0.1
+    },
+    "LOSS": {
+      "box_weight": 5.0,
+      "class_weight": 1.0,
+      "positive_weight": 1.0,
+      "negative_weight": 0.25,
+      "collision": "largest",
+      "balance_objectness": true
+    },
+    "LEARNING_RATE": 0.005,
+    "ENABLE_LEARNING_RATE_DECAY": true,
+    "LEARNING_RATE_DECAY_POWER": 0.5,
+    "FINAL_LEARNING_RATE_FRACTION": 0.0,
+    "ENABLE_WEIGHT_DECAY": true,
+    "WEIGHT_DECAY": 0.0001,
+    "ENABLE_WEIGHT_DECAY_SCHEDULE": true,
+    "WEIGHT_DECAY_POWER": 1.0,
+    "ENABLE_PREFETCH": true,
+    "PREFETCH_BATCHES": 2,
+    "ENABLE_DISK_CACHE": true,
+    "CACHE_IMAGES": 16,
+    "LOG_EVERY_IMAGES": 100,
+    "ENABLE_CHECKPOINTS": true,
+    "CHECKPOINT_EVERY_BATCHES": 8,
+    "CHECKPOINT_SECONDS": 300.0,
+    "PLOT_REFRESH_SECONDS": 5.0,
+    "POPULATION_SIZE": 3,
+    "MAX_ACTIVE_MEMBERS": 3,
+    "GPU_MEMORY_PER_WORKER_MIB": 3072,
+    "GPU_CONTEXT_OVERHEAD_MIB": 768,
+    "GPU_MEMORY_RESERVE_MIB": 768,
+    "TARGET_GPU_UTILIZATION": 75,
+    "GPU_PAUSE_TEMPERATURE": 74,
+    "GPU_RESUME_TEMPERATURE": 65,
+    "GPU_EMERGENCY_TEMPERATURE": 80,
+    "GPU_EMERGENCY_RESUME_TEMPERATURE": 25,
+    "GPU_WORK_SECONDS": 60,
+    "GPU_COOL_SECONDS": 40,
+    "REPLACE_FRACTION": 0.3333333333333333,
+    "SELECT_EVERY_VALIDATIONS": 1,
+    "RANK_BY": "delta_weighted",
+    "LOSS_SELECTION_WEIGHT": 40,
+    "MAP_SELECTION_WEIGHT": 60,
+    "CONTROL_RANDOMNESS_STRENGTH": 0.01,
+    "MEDIUM_RANDOMNESS_STRENGTH": 0.025,
+    "MAX_RANDOMNESS_STRENGTH": 0.05,
+    "MEMBER_RANDOMNESS_STRENGTHS": [
+      0.01,
+      0.025,
+      0.05
+    ]
+  },
+  "config": {
+    "input_shape": [
+      3,
+      128,
+      128
+    ],
+    "grid_size": 14,
+    "num_classes": 20,
+    "augmentation": {
+      "horizontal_flip_prob": 0.5,
+      "rotation_prob": 0.5,
+      "brightness": 0.15,
+      "contrast": 0.15,
+      "saturation": 0.1
+    },
+    "architecture": [
+      {
+        "filter_groups": [
+          {
+            "count": 24,
+            "kernel": 3,
+            "stride": 1
+          }
+        ],
+        "activation": "relu",
+        "pool": {
+          "kernel": 2,
+          "stride": 2
+        }
+      },
+      {
+        "filter_groups": [
+          {
+            "count": 48,
+            "kernel": 3,
+            "stride": 1
+          }
+        ],
+        "activation": "relu",
+        "pool": {
+          "kernel": 2,
+          "stride": 2
+        }
+      },
+      {
+        "filter_groups": [
+          {
+            "count": 96,
+            "kernel": 3,
+            "stride": 2
+          }
+        ],
+        "activation": "relu",
+        "pool": null
+      },
+      {
+        "filter_groups": [
+          {
+            "count": 96,
+            "kernel": 3,
+            "stride": 1
+          }
+        ],
+        "activation": "relu",
+        "padding": "same",
+        "pool": null
+      },
+      {
+        "filter_groups": [
+          {
+            "count": 96,
+            "kernel": 3,
+            "stride": 1
+          }
+        ],
+        "activation": "relu",
+        "padding": "same",
+        "pool": null
+      },
+      {
+        "filter_groups": [
+          {
+            "count": 25,
+            "kernel": 1,
+            "stride": 1
+          }
+        ],
+        "activation": "linear",
+        "pool": null
+      }
+    ]
+  },
+  "round": 210,
+  "validation_cycle": 41,
+  "generation": 41,
+  "members": [
+    {
+      "id": 0,
+      "seed": 42,
+      "completed": 209,
+      "progress": {
+        "epoch": 210,
+        "seen": 7424,
+        "total": 14893,
+        "sums": {
+          "total": 21257.342463374138,
+          "objectness": 3289.012126725167,
+          "box": 1021.9720202246681,
+          "classification": 12858.470240405179,
+          "class_errors": 9843.0,
+          "positives": 17776.0,
+          "negatives": 1434519.0,
+          "ignored_cells": 2809.0,
+          "dropped_collisions": 342.0
+        }
+      },
+      "validated_epoch": 205,
+      "score": 1.0,
+      "lineage": 0,
+      "randomness_strength": 0.01,
+      "checkpoint": "weights/m00_9fe4a376076843c78ee5e17a3455b743.npz",
+      "current_validation_metrics": {
+        "total": 2.964346036035849,
+        "map50": 0.02873807123780057
+      },
+      "delta_reference": {
+        "total": 2.964346036035849,
+        "map50": 0.02873807123780057
+      }
+    },
+    {
+      "id": 1,
+      "seed": 1000045,
+      "completed": 209,
+      "progress": {
+        "epoch": 210,
+        "seen": 7168,
+        "total": 14893,
+        "sums": {
+          "total": 20301.50410243869,
+          "objectness": 3179.6940173208714,
+          "box": 984.7251498016994,
+          "classification": 12198.184333934914,
+          "class_errors": 9360.0,
+          "positives": 17271.0,
+          "negatives": 1384896.0,
+          "ignored_cells": 2761.0,
+          "dropped_collisions": 332.0
+        }
+      },
+      "validated_epoch": 205,
+      "score": 1.0,
+      "lineage": 24,
+      "randomness_strength": 0.025,
+      "checkpoint": "weights/m01_25f91b1ea0174e6a862556f791049cea.npz",
+      "current_validation_metrics": {
+        "total": 2.9587409571938643,
+        "map50": 0.022854398243264084
+      },
+      "delta_reference": {
+        "total": 2.964346036035849,
+        "map50": 0.02873807123780057
+      }
+    },
+    {
+      "id": 2,
+      "seed": 2000048,
+      "completed": 209,
+      "progress": {
+        "epoch": 210,
+        "seen": 7424,
+        "total": 14893,
+        "sums": {
+          "total": 21180.648623347282,
+          "objectness": 3286.4741579778492,
+          "box": 1017.3101734837983,
+          "classification": 12807.623594728997,
+          "class_errors": 9679.0,
+          "positives": 17733.0,
+          "negatives": 1434495.0,
+          "ignored_cells": 2876.0,
+          "dropped_collisions": 336.0
+        }
+      },
+      "validated_epoch": 205,
+      "score": 0.5574511793180538,
+      "lineage": 16,
+      "randomness_strength": 0.05,
+      "checkpoint": "weights/m02_32b66b2ccb68484bb63c58bf6fbd8591.npz",
+      "current_validation_metrics": {
+        "total": 3.091377372233889,
+        "map50": 0.02824092199085909
+      },
+      "delta_reference": {
+        "total": 3.091377372233889,
+        "map50": 0.02824092199085909
+      }
+    }
+  ],
+  "best": {
+    "checkpoint": "weights/m00_467ba817f1e5469ca848df5d8df92df7.npz",
+    "score": 1.0,
+    "member": 0,
+    "epoch": 205,
+    "metric": "delta_weighted",
+    "loss": 2.964346036035849,
+    "map50": 0.02873807123780057
+  },
+  "loss_factory": "detectionLoss.DetectionLoss",
+  "data_signature": "74491592302e059872ddd453d66613e2eea950c5f30b6f333caff56c8d1bdcd5"
+}
