@@ -34,6 +34,23 @@ CLI overrides remain supported for scripts. Without `--epochs`, the configured
 `TOTAL_EPOCHS` is the effective epoch target; an explicit `--epochs N` retains
 its additional-epochs meaning.
 
+## Object/background loss balance
+
+The training preset enables `LOSS['balance_objectness']`. Objectness is
+`positive_weight * mean(object BCE) + negative_weight * mean(background BCE)`
+per image; ignored cells contribute nothing and an absent group contributes zero.
+With weights 1.0 and 0.25, objects have four times the total weight of background
+at equal confidence, even on a mostly empty grid. Missed objects receive stronger
+correction, while correct predictions reduce loss; box and class losses still
+apply only to object cells. Background false positives still receive a penalty.
+Set the switch to `False` for the previous all-cell average. The low-level
+`DetectionLoss` constructor keeps that legacy default for existing callers.
+
+This changes loss/gradient scale, so old and new loss values are not directly
+comparable. The trainer applies current experiment loss settings on resume;
+use a fresh output directory for a clean comparison. Detection accuracy must
+still be measured on held-out data.
+
 ## Population runner
 
 `python population_train.py` starts the separate population runner. Edit

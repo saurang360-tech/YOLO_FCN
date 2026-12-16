@@ -17,9 +17,13 @@ from array_backend import to_numpy
 class DetectionLoss:
     def __init__(self, num_classes=20, box_weight=5.0, class_weight=1.0,
                  positive_weight=1.0, negative_weight=0.25,
-                 collision='error'):
+                 collision='error', balance_objectness=False):
         """collision='error' rejects multiple box centers in a single grid cell;
         collision='largest' keeps the largest box (and reports dropped count).
+        balance_objectness=True averages positive and negative objectness
+        separately, so abundant background cannot dilute the object signal.
+        positive_weight and negative_weight then weight the two group means.
+        False preserves the legacy mean over all contributing cells.
         Difficult VOC objects are ignored: their cells receive no loss unless
         another non-difficult object is assigned to that cell.
         """
@@ -34,6 +38,7 @@ class DetectionLoss:
         self.positive_weight = float(positive_weight)
         self.negative_weight = float(negative_weight)
         self.collision = collision
+        self.balance_objectness = bool(balance_objectness)
 
     @staticmethod
     def _sigmoid(x):
@@ -104,6 +109,10 @@ class DetectionLoss:
         obj_logits = pred[0]
         targets = positive.astype(np.float32)
         weights = np.where(positive, self.positive_weight, self.negative_weight).astype(np.float32)
+        if self.balance_objectness:
+            weights = np.where(positive, self.positive_weight / max(npos, 1),
+                               self.negative_weight / max(nneg, 1)).astype(np.float32)
+            nobj = 1
         ignored = ~positive & ignore
         weights[ignored] = 0.0
         obj_loss = float((weights * (np.logaddexp(0.0, obj_logits) - targets * obj_logits)).sum() / nobj)
@@ -169,6 +178,9 @@ class DetectionLoss:
             ignored = ~pos & ignore
             positive[i] = pos
             weights[i] = np.where(pos, self.positive_weight, self.negative_weight)
+            if self.balance_objectness:
+                weights[i] = np.where(pos, self.positive_weight / max(int(pos.sum()), 1),
+                                      self.negative_weight / max(int(neg.sum()), 1))
             weights[i, ignored] = 0
             npos[i], nneg[i] = pos.sum(), neg.sum()
             ignored_counts[i], dropped_counts[i] = ignored.sum(), dropped
@@ -189,6 +201,8 @@ class DetectionLoss:
         target_class = xp.asarray(class_target)
         pos_count = xp.asarray(np.maximum(npos, 1))
         obj_count = xp.asarray(np.maximum(npos + nneg, 1))
+        if self.balance_objectness:
+            obj_count = xp.ones_like(obj_count)
         obj_logits = pred[:, 0]
         obj_loss = (weight * (xp.logaddexp(0., obj_logits) - pos * obj_logits)).sum(axis=(1, 2)) / obj_count
         grad_obj = weight * (xp.exp(-xp.logaddexp(0., -obj_logits)) - pos) / obj_count[:, None, None]

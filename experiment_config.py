@@ -36,7 +36,8 @@ class ExperimentConfig:
     AUGMENTATION = {'horizontal_flip_prob': .5, 'rotation_prob': .5,
                     'brightness': .15, 'contrast': .15, 'saturation': .10}
     LOSS = {'box_weight': 5., 'class_weight': 1., 'positive_weight': 1.,
-            'negative_weight': .25, 'collision': 'largest'}
+            'negative_weight': .25, 'collision': 'largest',
+            'balance_objectness': True}
 
     # Epoch-based schedules.
     LEARNING_RATE = .001
