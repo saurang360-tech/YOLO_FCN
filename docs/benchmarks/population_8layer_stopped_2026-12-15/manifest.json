@@ -1,0 +1,338 @@
+{
+  "version": 1,
+  "options": {
+    "ROOT": "/home/Amus/Projects/YOLO_FCN",
+    "MODEL_CONFIG": "/home/Amus/Projects/YOLO_FCN/model_config_8layer_224.json",
+    "DATASET": "/home/Amus/Projects/YOLO_FCN/VOCdevkit/VOC0712",
+    "OUTPUT": "/home/Amus/Projects/YOLO_FCN/runs/population_voc0712_8layer_224_swarm3_scratch_lr005_slowdecay",
+    "RESUME_WEIGHTS": null,
+    "INITIAL_WEIGHTS": null,
+    "ENABLE_CUDA": true,
+    "TOTAL_EPOCHS": 1700,
+    "BATCH_SIZE": 32,
+    "TRAIN_FRACTION": 0.9,
+    "TRAIN_LIMIT": 0,
+    "VALIDATION_LIMIT": 0,
+    "SEED": 42,
+    "FIXED_SUBSET": false,
+    "ENABLE_VALIDATION": true,
+    "ENABLE_DETECTION_METRICS": true,
+    "VALIDATE_EVERY_EPOCHS": 5,
+    "ENABLE_AUGMENTATION": true,
+    "AUGMENTATION": {
+      "horizontal_flip_prob": 0.5,
+      "rotation_prob": 0.5,
+      "brightness": 0.15,
+      "contrast": 0.15,
+      "saturation": 0.1
+    },
+    "LOSS": {
+      "box_weight": 5.0,
+      "class_weight": 1.0,
+      "positive_weight": 1.0,
+      "negative_weight": 0.25,
+      "collision": "largest"
+    },
+    "LEARNING_RATE": 0.005,
+    "ENABLE_LEARNING_RATE_DECAY": true,
+    "LEARNING_RATE_DECAY_POWER": 0.5,
+    "FINAL_LEARNING_RATE_FRACTION": 0.0,
+    "ENABLE_WEIGHT_DECAY": true,
+    "WEIGHT_DECAY": 0.0001,
+    "ENABLE_WEIGHT_DECAY_SCHEDULE": true,
+    "WEIGHT_DECAY_POWER": 1.0,
+    "ENABLE_PREFETCH": true,
+    "PREFETCH_BATCHES": 2,
+    "ENABLE_DISK_CACHE": true,
+    "CACHE_IMAGES": 16,
+    "LOG_EVERY_IMAGES": 100,
+    "ENABLE_CHECKPOINTS": true,
+    "CHECKPOINT_EVERY_BATCHES": 8,
+    "CHECKPOINT_SECONDS": 300.0,
+    "PLOT_REFRESH_SECONDS": 5.0,
+    "POPULATION_SIZE": 3,
+    "MAX_ACTIVE_MEMBERS": 3,
+    "GPU_MEMORY_PER_WORKER_MIB": 3072,
+    "GPU_CONTEXT_OVERHEAD_MIB": 768,
+    "GPU_MEMORY_RESERVE_MIB": 768,
+    "TARGET_GPU_UTILIZATION": 75,
+    "GPU_PAUSE_TEMPERATURE": 74,
+    "GPU_RESUME_TEMPERATURE": 65,
+    "GPU_EMERGENCY_TEMPERATURE": 80,
+    "GPU_EMERGENCY_RESUME_TEMPERATURE": 25,
+    "GPU_WORK_SECONDS": 60,
+    "GPU_COOL_SECONDS": 40,
+    "REPLACE_FRACTION": 0.3333333333333333,
+    "SELECT_EVERY_VALIDATIONS": 1,
+    "RANK_BY": "delta_weighted",
+    "CONTROL_RANDOMNESS_STRENGTH": 0.01,
+    "MEDIUM_RANDOMNESS_STRENGTH": 0.025,
+    "MAX_RANDOMNESS_STRENGTH": 0.05,
+    "MEMBER_RANDOMNESS_STRENGTHS": [
+      0.01,
+      0.025,
+      0.05
+    ],
+    "LOSS_SELECTION_WEIGHT": 40,
+    "MAP_SELECTION_WEIGHT": 60
+  },
+  "config": {
+    "input_shape": [
+      3,
+      224,
+      224
+    ],
+    "grid_size": 28,
+    "num_classes": 20,
+    "architecture": [
+      {
+        "filter_groups": [
+          {
+            "count": 8,
+            "kernel": 2
+          },
+          {
+            "count": 16,
+            "kernel": 3
+          }
+        ],
+        "padding": "same",
+        "activation": "relu",
+        "pool": {
+          "kernel": 2,
+          "stride": 2
+        }
+      },
+      {
+        "filter_groups": [
+          {
+            "count": 16,
+            "kernel": 2
+          },
+          {
+            "count": 32,
+            "kernel": 3
+          }
+        ],
+        "padding": "same",
+        "activation": "relu",
+        "pool": {
+          "kernel": 2,
+          "stride": 2
+        }
+      },
+      {
+        "filter_groups": [
+          {
+            "count": 24,
+            "kernel": 2
+          },
+          {
+            "count": 48,
+            "kernel": 3
+          }
+        ],
+        "padding": "same",
+        "activation": "relu",
+        "pool": null
+      },
+      {
+        "filter_groups": [
+          {
+            "count": 32,
+            "kernel": 2
+          },
+          {
+            "count": 64,
+            "kernel": 3
+          }
+        ],
+        "padding": "same",
+        "activation": "relu",
+        "pool": {
+          "kernel": 2,
+          "stride": 2
+        }
+      },
+      {
+        "filter_groups": [
+          {
+            "count": 32,
+            "kernel": 2
+          },
+          {
+            "count": 64,
+            "kernel": 3
+          }
+        ],
+        "padding": "same",
+        "activation": "relu",
+        "pool": null
+      },
+      {
+        "filter_groups": [
+          {
+            "count": 48,
+            "kernel": 2
+          },
+          {
+            "count": 96,
+            "kernel": 3
+          }
+        ],
+        "padding": "same",
+        "activation": "relu",
+        "pool": null
+      },
+      {
+        "filter_groups": [
+          {
+            "count": 48,
+            "kernel": 2
+          },
+          {
+            "count": 96,
+            "kernel": 3
+          }
+        ],
+        "padding": "same",
+        "activation": "relu",
+        "pool": null
+      },
+      {
+        "filter_groups": [
+          {
+            "count": 25,
+            "kernel": 1
+          }
+        ],
+        "padding": "same",
+        "activation": "linear",
+        "pool": null
+      }
+    ],
+    "augmentation": {
+      "horizontal_flip_prob": 0.5,
+      "rotation_prob": 0.5,
+      "brightness": 0.15,
+      "contrast": 0.15,
+      "saturation": 0.1
+    }
+  },
+  "round": 172,
+  "validation_cycle": 34,
+  "generation": 34,
+  "members": [
+    {
+      "id": 0,
+      "seed": 42,
+      "completed": 171,
+      "progress": {
+        "epoch": 172,
+        "seen": 13568,
+        "total": 14893,
+        "sums": {
+          "total": 30929.731840498745,
+          "objectness": 213.01154483482242,
+          "box": 1827.2962329140864,
+          "classification": 21580.239130358095,
+          "class_errors": 16635.0,
+          "positives": 32903.0,
+          "negatives": 10598793.0,
+          "ignored_cells": 5616.0,
+          "dropped_collisions": 132.0
+        }
+      },
+      "validated_epoch": 170,
+      "score": 0.6,
+      "lineage": 0,
+      "randomness_strength": 0.01,
+      "checkpoint": "weights/m00_ee9c822f1f1749b0b94bf78e90d80355.npz",
+      "validation_metrics": {
+        "total": 3.2675281405628986,
+        "map50": 0.00044632305990970213
+      },
+      "delta_reference": {
+        "total": 2.5592206895441447,
+        "map50": 0.007517387937755002
+      },
+      "current_validation_metrics": {
+        "total": 2.5592206895441447,
+        "map50": 0.007517387937755002
+      }
+    },
+    {
+      "id": 1,
+      "seed": 1000045,
+      "completed": 171,
+      "progress": {
+        "epoch": 172,
+        "seen": 13568,
+        "total": 14893,
+        "sums": {
+          "total": 30873.153046950698,
+          "objectness": 213.13983428711072,
+          "box": 1824.570733495988,
+          "classification": 21537.159563592228,
+          "class_errors": 16515.0,
+          "positives": 32771.0,
+          "negatives": 10598826.0,
+          "ignored_cells": 5715.0,
+          "dropped_collisions": 127.0
+        }
+      },
+      "validated_epoch": 170,
+      "score": 0.6,
+      "lineage": 20,
+      "randomness_strength": 0.025,
+      "checkpoint": "weights/m01_d1f2a6cd0f814d9c88efc6e9556e694a.npz",
+      "validation_metrics": {
+        "total": 3.3515447118491206,
+        "map50": 0.0011372726675190265
+      },
+      "delta_reference": {
+        "total": 2.5592206895441447,
+        "map50": 0.007517387937755002
+      },
+      "current_validation_metrics": {
+        "total": 2.4062114094589413,
+        "map50": 0.00986332926511882
+      }
+    },
+    {
+      "id": 2,
+      "seed": 2000048,
+      "completed": 171,
+      "progress": null,
+      "validated_epoch": 170,
+      "score": 0.5160822880028135,
+      "lineage": 14,
+      "randomness_strength": 0.05,
+      "checkpoint": "weights/m02_93131ae8234f4f8e9752cdedf54dcdd9.npz",
+      "validation_metrics": {
+        "total": 3.038761185087106,
+        "map50": 0.00030251445040212904
+      },
+      "delta_reference": {
+        "total": 2.417557125392277,
+        "map50": 0.010344591120650773
+      },
+      "current_validation_metrics": {
+        "total": 2.417557125392277,
+        "map50": 0.010344591120650773
+      }
+    }
+  ],
+  "best": {
+    "checkpoint": "weights/m00_df00b7448ead463196950963e13ff3a7.npz",
+    "score": 0.6,
+    "member": 0,
+    "epoch": 170,
+    "metric": "delta_weighted",
+    "loss": 2.5592206895441447,
+    "map50": 0.007517387937755002
+  },
+  "loss_factory": "detectionLoss.DetectionLoss",
+  "data_signature": "74491592302e059872ddd453d66613e2eea950c5f30b6f333caff56c8d1bdcd5",
+  "delta_selection_version": 1
+}

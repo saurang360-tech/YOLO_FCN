@@ -1,0 +1,32 @@
+[
+  {
+    "member": 0,
+    "last_epoch": 170,
+    "last_loss": 2.5592206895441447,
+    "last_map50": 0.007517387937755002,
+    "best_loss_epoch": 135,
+    "best_loss": 2.4051612318282403,
+    "best_map_epoch": 145,
+    "best_map50": 0.01172038200058068
+  },
+  {
+    "member": 1,
+    "last_epoch": 170,
+    "last_loss": 2.4062114094589413,
+    "last_map50": 0.00986332926511882,
+    "best_loss_epoch": 145,
+    "best_loss": 2.3969848876273163,
+    "best_map_epoch": 165,
+    "best_map50": 0.01240001615683647
+  },
+  {
+    "member": 2,
+    "last_epoch": 170,
+    "last_loss": 2.417557125392277,
+    "last_map50": 0.010344591120650773,
+    "best_loss_epoch": 170,
+    "best_loss": 2.417557125392277,
+    "best_map_epoch": 140,
+    "best_map50": 0.012034444056927728
+  }
+]

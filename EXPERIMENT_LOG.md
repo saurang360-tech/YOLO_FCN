@@ -1,5 +1,51 @@
 # YOLO_FCN experiment log
 
+## 2026-12-15 — eight-layer swarm stopped; weights cleared by request
+
+Stopped by user request during epoch **172**, after all three members completed
+**171 epochs**. The last full validation was **epoch 170**. The watchdog was
+stopped first, then the trainer received SIGINT and confirmed that the last
+committed batch was safe. Members 0 and 1 had committed 13,568/14,893 images
+of epoch 172; member 2 had completed epoch 171. This is a stopped run, not a
+completed 1,700-epoch experiment. No new training was started.
+
+Setup: fresh eight-layer mixed 2×2/3×3 network, 224×224 input, 28×28 grid,
+410,281 parameters; combined VOC07+12, seeded 14,893/1,655 train/validation
+split, batch 32, augmentation enabled, three swarm members with 1%/2.5%/5%
+perturbations. Initial LR 0.005, cosine decay power 0.5. Selection changed
+from absolute weighted metrics to 40% loss-delta / 60% mAP-delta ranking after
+epoch 20, as documented below. Validation every five epochs; batch checkpoints
+every eight batches or 300 seconds. GPU limits: target 75% utilization,
+60-second work / 40-second cooldown, pause/resume 74/65°C, emergency 80/25°C.
+
+| Member | Last validation loss (epoch 170) | Last mAP@0.5 | Lowest validation loss | Highest mAP@0.5 |
+| --- | ---: | ---: | --- | --- |
+| 0 | 2.55922 | 0.7517% | 2.40516 at epoch 135 | 1.1720% at epoch 145 |
+| 1 | 2.40621 | 0.9863% | 2.39698 at epoch 145 | 1.2400% at epoch 165 |
+| 2 | 2.41756 | 1.0345% | 2.41756 at epoch 170 | 1.2034% at epoch 140 |
+
+The saved `best.npz` manifest pointed to member 0 at epoch 170 (loss 2.55922,
+mAP 0.7517%), selected by delta-weighted score. That designation does not mean
+the lowest loss or highest mAP across the run. Late training loss was about
+2.28 versus validation 2.41–2.56; mAP remained low and fluctuated after its
+early improvement. There is a generalization gap and recent regression for
+some members, but no consistent severe overfitting across all lanes. The plot
+shows continued progress rather than a training stall.
+
+At the user's subsequent explicit request, all **eight saved model-weight
+paths** remaining in the repository were deleted, including best/latest
+aliases and private population checkpoints. Metrics, SQLite records, plots,
+configuration and image caches were retained. The historical manifest still
+references deleted files and is retained as evidence; this run can no longer
+resume from its checkpoints. A later training run is intended to start fresh.
+No program code or experiment settings were changed for this stop/archive.
+
+[Recorded manifest, configuration, summary and complete per-member metrics](docs/benchmarks/population_8layer_stopped_2026-12-15/)
+
+![Final visible loss, mAP and GPU plots](docs/plots/population_8layer_stopped_2026-12-15_plot.png)
+
+![Trainer confirmation of safe stop](docs/plots/population_8layer_stopped_2026-12-15_terminal.png)
+
 ## 2026-12-15 — scratch swarm result and fresh eight-layer run
 
 The three-member six-layer scratch swarm started from random weights with
